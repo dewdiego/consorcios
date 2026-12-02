@@ -125,7 +125,7 @@ Tarea: datos del consorcio, período, vencimientos, interés de mora si lo infor
 "Estado de cuentas y prorrateo" COMPLETA (todas las UF, sin omitir ninguna). Campos de cada UF, claves cortas:
 u = n° de UF (entero), d = depto/piso tal cual, p = propietario, a/b/c/dd = % de las columnas A/B/C/D (0 si no existe),
 s = deuda neta que arrastra DESPUÉS de los pagos del período (columna "Deuda" o saldo neto; negativo si pagó de más),
-i = intereses punitorios, t = total a pagar de la UF. No incluyas los importes prorrateados (los calculo yo).
+pg = pagos recibidos en el período (columna "Pagos Recibidos"; 0 si no existe), i = intereses punitorios, t = total a pagar de la UF. No incluyas los importes prorrateados (los calculo yo).
 cols: una por columna de prorrateo del PDF con su título, categoría y total de la columna.
 tg = total general de gastos; td = total de la columna TOTAL de la planilla.`;
   const schemaUnidades = {
@@ -138,7 +138,7 @@ tg = total general de gastos; td = total de la columna TOTAL de la planilla.`;
       uf: { type: 'array', items: { type: 'object', properties: {
         u: { type: 'integer' }, d: { type: 'string' }, p: { type: 'string' },
         a: { type: 'number' }, b: { type: 'number' }, c: { type: 'number' }, dd: { type: 'number' },
-        s: { type: 'number' }, i: { type: 'number' }, t: { type: 'number' },
+        s: { type: 'number' }, pg: { type: 'number' }, i: { type: 'number' }, t: { type: 'number' },
       }, required: ['u', 'd', 'p', 'a', 'b', 'c', 'dd', 's', 'i', 't'] } },
       tg: { type: 'number' }, td: { type: 'number' },
       obs: { type: 'array', items: { type: 'string' } },
@@ -149,7 +149,10 @@ tg = total general de gastos; td = total de la columna TOTAL de la planilla.`;
   // ---- Consulta 2: gastos + empleados ----
   const instrGastos = `${base}
 Tarea: todos los gastos del período y los empleados. Gastos (claves cortas): r = rubro del sistema, EXACTAMENTE uno de:
-${rubros.join(' | ')}; p = proveedor (nombre solo, sin CUIT ni domicilio, o null); d = concepto breve (máx. 70 caracteres);
+${rubros.join(' | ')}; p = proveedor (nombre solo, sin CUIT ni domicilio, o null; en sueldos y cargas sociales siempre null);
+cu = CUIT del proveedor o null; dom = domicilio del proveedor o null; tc = tipo de comprobante si lo dice ("Factura A", "Factura B",
+"Factura C", "Recibo", "Ticket") o null; nc = número de comprobante tal cual (ej. "00001-00026176") o null si no tiene o dice S/N o S/C;
+d = concepto breve (máx. 70 caracteres, sin repetir proveedor, CUIT, domicilio ni número de comprobante);
 c = categoría A/B/C/D según la columna donde está el importe; m = importe. Un ítem por cada comprobante/concepto, incluidos
 sueldos y cargas sociales (rubro de sueldos: un ítem por el neto de cada empleado y uno por cada aporte/contribución).
 Empleados: n = nombre, cu = CUIL o null, ca = cargo, cat = categoría o null, b = sueldo básico, ne = neto cobrado.`;
@@ -157,7 +160,8 @@ Empleados: n = nombre, cu = CUIL o null, ca = cargo, cat = categoría o null, b 
     type: 'object',
     properties: {
       g: { type: 'array', items: { type: 'object', properties: {
-        r: { type: 'string' }, p: { type: ['string', 'null'] }, d: { type: 'string' }, c: { type: 'string', enum: ['A', 'B', 'C', 'D'] }, m: { type: 'number' },
+        r: { type: 'string' }, p: { type: ['string', 'null'] }, cu: { type: ['string', 'null'] }, dom: { type: ['string', 'null'] },
+        tc: { type: ['string', 'null'] }, nc: { type: ['string', 'null'] }, d: { type: 'string' }, c: { type: 'string', enum: ['A', 'B', 'C', 'D'] }, m: { type: 'number' },
       }, required: ['r', 'd', 'c', 'm'] } },
       e: { type: 'array', items: { type: 'object', properties: {
         n: { type: 'string' }, cu: { type: ['string', 'null'] }, ca: { type: 'string' }, cat: { type: ['string', 'null'] }, b: { type: 'number' }, ne: { type: 'number' },
@@ -167,9 +171,60 @@ Empleados: n = nombre, cu = CUIL o null, ca = cargo, cat = categoría o null, b 
     required: ['g'],
   };
 
+  // ---- Consulta 3: lo que no son importes a prorratear (recibos de sueldo, estado financiero, notas, formas de pago) ----
+  const instrExtras = `${base}
+Tarea: copiar tal cual estas secciones (si alguna no está, devolvela vacía).
+su = recibos de sueldo de "Remuneraciones al personal": uno por empleado con n = nombre, cu = CUIL, ca = cargo tal cual,
+cat = categoría del edificio, pe = período del sueldo "YYYY-MM", fi = fecha de ingreso, viv = true si el cargo dice "con vivienda",
+h = haberes (cada línea de la columna de haberes: c = concepto tal cual, m = importe), de = deducciones (cada línea de la columna
+de deducciones: c = concepto tal cual, m = importe), br = total bruto, td = total deducciones, ne = total neto.
+ef = cuadros del "Estado financiero" en el orden del PDF, incluido el "Estado patrimonial": t = título del cuadro,
+f = filas (l = texto de la fila, m = importe con su signo).
+notas = texto completo de la sección NOTAS, con saltos de línea entre párrafos.
+fp = formas de pago: titular, banco, cuenta, cbu, alias, sucursal.`;
+  const schemaExtras = {
+    type: 'object',
+    properties: {
+      su: { type: 'array', items: { type: 'object', properties: {
+        n: { type: 'string' }, cu: { type: ['string', 'null'] }, ca: { type: 'string' }, cat: { type: ['string', 'null'] }, pe: { type: ['string', 'null'] },
+        fi: { type: ['string', 'null'] }, viv: { type: 'boolean' },
+        h: { type: 'array', items: { type: 'object', properties: { c: { type: 'string' }, m: { type: 'number' } }, required: ['c', 'm'] } },
+        de: { type: 'array', items: { type: 'object', properties: { c: { type: 'string' }, m: { type: 'number' } }, required: ['c', 'm'] } },
+        br: { type: 'number' }, td: { type: 'number' }, ne: { type: 'number' },
+      }, required: ['n', 'ca', 'h', 'de', 'br', 'td', 'ne'] } },
+      ef: { type: 'array', items: { type: 'object', properties: {
+        t: { type: 'string' }, f: { type: 'array', items: { type: 'object', properties: { l: { type: 'string' }, m: { type: 'number' } }, required: ['l', 'm'] } },
+      }, required: ['t', 'f'] } },
+      notas: { type: ['string', 'null'] },
+      fp: { type: 'object', properties: { titular: { type: ['string', 'null'] }, banco: { type: ['string', 'null'] }, cuenta: { type: ['string', 'null'] }, cbu: { type: ['string', 'null'] }, alias: { type: ['string', 'null'] }, sucursal: { type: ['string', 'null'] } } },
+    },
+    required: ['su', 'ef'],
+  };
+
   const conTimeout = (ms: number) => { const c = new AbortController(); const t = setTimeout(() => c.abort(), ms); return { signal: c.signal, listo: () => clearTimeout(t) }; };
 
-  /** Una consulta a la IA: Gemini (un reintento rápido si está saturado) y, si falla, Claude. Tiempos acotados al límite de Supabase. */
+  /**
+   * Otros modelos de Gemini para cuando el principal está saturado. Se le pregunta a Google cuáles hay (así no dependen
+   * de nombres escritos a mano que cambian con el tiempo) y se toman los "flash" de texto, una sola vez por ejecución.
+   */
+  let alternativos: Promise<string[]> | null = null;
+  const modelosAlternativos = (principal: string): Promise<string[]> => alternativos ||= (async () => {
+    const fijos = (Deno.env.get('GEMINI_MODELOS_ALTERNATIVOS') || '').split(',').map((x) => x.trim()).filter(Boolean);
+    if (fijos.length) return fijos;
+    try {
+      const t = conTimeout(8000);
+      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?pageSize=200&key=${GEMINI_KEY}`, { signal: t.signal });
+      const d = await r.json() as { models?: { name: string; supportedGenerationMethods?: string[] }[] };
+      t.listo();
+      return (d.models || []).filter((m) => m.supportedGenerationMethods?.includes('generateContent'))
+        .map((m) => m.name.replace(/^models\//, ''))
+        .filter((n) => /^gemini-[\d.]+-flash(-lite)?$/.test(n) && n !== principal)
+        .sort((a, b) => Number(/lite/.test(a)) - Number(/lite/.test(b)) || b.localeCompare(a, undefined, { numeric: true }))
+        .slice(0, 2);
+    } catch { return []; }
+  })();
+
+  /** Una consulta a la IA: Gemini (reintenta y, si sigue saturado, prueba con otros modelos de Gemini) y, si falla, Claude. Tiempos acotados al límite de Supabase. */
   const consultar = async (instrucciones: string, schema: unknown, nombre: string): Promise<Record<string, unknown>> => {
     let errorGemini = '';
     if (GEMINI_KEY) {
@@ -179,10 +234,14 @@ Empleados: n = nombre, cu = CUIL o null, ca = cargo, cat = categoría o null, b 
         contents: [{ role: 'user', parts: [{ text: `Texto de la liquidación:\n\n${texto}` }] }],
         generationConfig: { temperature: 0, maxOutputTokens: 12000, responseMimeType: 'application/json', responseSchema: schemaGemini(schema) },
       });
-      for (let intento = 1; intento <= 2; intento++) {
-        const t = conTimeout(ANTHROPIC_KEY ? 60000 : 125000);
+      // Intentos: el modelo principal dos veces y, si Google responde "saturado", hasta dos modelos alternativos
+      const cola: string[] = [MODEL, MODEL]; let sumados = false; const empezo = Date.now();
+      for (let intento = 1; intento <= cola.length; intento++) {
+        const modelo = cola[intento - 1];
+        const restante = (ANTHROPIC_KEY ? 80000 : 125000) - (Date.now() - empezo); if (restante < 15000) break;
+        const t = conTimeout(Math.min(restante, modelo === MODEL ? 60000 : 45000));
         try {
-          const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${GEMINI_KEY}`, {
+          const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelo}:generateContent?key=${GEMINI_KEY}`, {
             method: 'POST', headers: { 'content-type': 'application/json' }, body: cuerpo, signal: t.signal,
           });
           const data = await r.json().catch(() => ({})) as { error?: { message?: string }; candidates?: { content?: { parts?: { text?: string }[] } }[] };
@@ -191,13 +250,16 @@ Empleados: n = nombre, cu = CUIL o null, ca = cargo, cat = categoría o null, b 
             try { return JSON.parse(txt); } catch { errorGemini = 'respuesta ilegible'; break; }
           }
           errorGemini = data.error?.message || `respondió ${r.status}`;
-          if (r.status !== 503 && r.status !== 429) break;
+          // Un error que no es de saturación en el modelo principal no se arregla reintentando; en un alternativo se pasa al siguiente
+          if (r.status !== 503 && r.status !== 429 && r.status !== 500 && modelo === MODEL) break;
           if (intento === 1) await new Promise((res) => setTimeout(res, 3000));
+          if (intento === 2 && !sumados) { sumados = true; cola.push(...await modelosAlternativos(MODEL)); }
         } catch (e) {
           errorGemini = (e as Error).name === 'AbortError' ? 'tardó demasiado' : (e as Error).message;
-          break;
+          if (modelo === MODEL) break;
         } finally { t.listo(); }
       }
+      if (/high demand|overloaded|unavailable/i.test(errorGemini)) errorGemini = 'el servicio está saturado en este momento (se probó con el modelo principal y con los alternativos)';
       if (!ANTHROPIC_KEY) throw new Error(`Gemini (${nombre}): ${errorGemini}. Probá de nuevo en unos minutos.`);
     }
     const MODEL = Deno.env.get('ANTHROPIC_MODEL') || 'claude-sonnet-5-5';
@@ -213,7 +275,7 @@ Empleados: n = nombre, cu = CUIL o null, ca = cargo, cat = categoría o null, b 
         }),
       });
       const data = await r.json() as { error?: { message?: string }; stop_reason?: string; content?: { type: string; text?: string }[] };
-      if (!r.ok) throw new Error(`${errorGemini ? `Gemini: ${errorGemini} · ` : ''}Anthropic (${nombre}): ${data.error?.message || `respondió ${r.status}`}`);
+      if (!r.ok) throw new Error(`${errorGemini ? `Gemini: ${errorGemini}. ` : ''}${/credit balance/i.test(data.error?.message || '') ? 'El servicio de respaldo (Anthropic) no tiene saldo cargado. Probá de nuevo en unos minutos.' : `Anthropic (${nombre}): ${data.error?.message || `respondió ${r.status}`}`}`);
       let txt = (data.content || []).filter((c) => c.type === 'text').map((c) => c.text || '').join('').trim();
       txt = txt.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
       if (txt.indexOf('{') > 0) txt = txt.slice(txt.indexOf('{'));
@@ -233,8 +295,11 @@ Empleados: n = nombre, cu = CUIL o null, ca = cargo, cat = categoría o null, b 
 
   // Dos consultas en paralelo; después se expande el formato compacto al que usa la app
   const trabajo = async (): Promise<unknown> => {
-    const [u, g] = await Promise.all([consultar(instrUnidades, schemaUnidades, 'unidades'), consultar(instrGastos, schemaGastos, 'gastos')]);
-    type UF = { u: number; d: string; p: string; a: number; b: number; c: number; dd: number; s: number; i: number; t: number };
+    // La tercera consulta es complementaria: si falla, se importa igual y se avisa
+    let errorExtras = '';
+    const [u, g, ex] = await Promise.all([consultar(instrUnidades, schemaUnidades, 'unidades'), consultar(instrGastos, schemaGastos, 'gastos'),
+      consultar(instrExtras, schemaExtras, 'detalle').catch((e) => { errorExtras = e instanceof Error ? e.message : String(e); return {} as Record<string, unknown>; })]);
+    type UF = { u: number; d: string; p: string; a: number; b: number; c: number; dd: number; s: number; pg?: number; i: number; t: number };
     type Col = { tit: string; cat: 'A' | 'B' | 'C' | 'D'; tot: number };
     const cols = ((u.cols as Col[]) || []);
     const totCat: Record<string, number> = { A: 0, B: 0, C: 0, D: 0 };
@@ -244,20 +309,30 @@ Empleados: n = nombre, cu = CUIL o null, ca = cargo, cat = categoría o null, b 
       coef_a: r2(x.a), coef_b: r2(x.b), coef_c: r2(x.c), coef_d: r2(x.dd),
       monto_a: r2(totCat.A * (Number(x.a) || 0) / 100), monto_b: r2(totCat.B * (Number(x.b) || 0) / 100),
       monto_c: r2(totCat.C * (Number(x.c) || 0) / 100), monto_d: r2(totCat.D * (Number(x.dd) || 0) / 100),
-      saldo_anterior: r2(x.s), intereses: r2(x.i), total: r2(x.t),
+      saldo_anterior: r2(x.s), pagos: r2(x.pg), intereses: r2(x.i), total: r2(x.t),
     }));
-    type G = { r: string; p: string | null; d: string; c: string; m: number };
+    type G = { r: string; p: string | null; cu?: string | null; dom?: string | null; tc?: string | null; nc?: string | null; d: string; c: string; m: number };
     type E = { n: string; cu: string | null; ca: string; cat: string | null; b: number; ne: number };
-    const gastos = ((g.g as G[]) || []).map((x) => ({ rubro_pdf: x.r, rubro_sistema: x.r, proveedor: x.p || null, descripcion: x.d, categoria: x.c, monto: r2(x.m) }));
-    const empleados = ((g.e as E[]) || []).map((x) => ({ nombre: x.n, cuil: x.cu || null, cargo: x.ca, categoria: x.cat || null, sueldo_basico: r2(x.b), neto: r2(x.ne) }));
+    const gastos = ((g.g as G[]) || []).map((x) => ({ rubro_pdf: x.r, rubro_sistema: x.r, proveedor: x.p || null, cuit_proveedor: x.cu || null, domicilio_proveedor: x.dom || null,
+      tipo_comprobante: x.tc || null, comprobante: x.nc || null, descripcion: x.d, categoria: x.c, monto: r2(x.m) }));
+    type L = { c: string; m: number };
+    type S = { n: string; cu?: string | null; ca: string; cat?: string | null; pe?: string | null; fi?: string | null; viv?: boolean; h: L[]; de: L[]; br: number; td: number; ne: number };
+    const lin = (ls: L[]) => (ls || []).map((l) => ({ concepto: String(l.c || ''), monto: r2(l.m) }));
+    const sueldos = ((ex.su as S[]) || []).map((s) => ({ nombre: s.n, cuil: s.cu || null, cargo: s.ca, categoria: s.cat || null, periodo: s.pe || null, fecha_ingreso: s.fi || null,
+      vive_en_edificio: !!s.viv, haberes: lin(s.h), deducciones: lin(s.de), bruto: r2(s.br), total_deducciones: r2(s.td), neto: r2(s.ne) }));
+    const mismo = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+    const empleados = ((g.e as E[]) || []).map((e) => { const s = sueldos.find((y) => mismo(y.nombre, e.n)); return { nombre: e.n, cuil: e.cu || s?.cuil || null, cargo: e.ca, categoria: e.cat || s?.categoria || null,
+      sueldo_basico: r2(e.b), neto: r2(e.ne), fecha_ingreso: s?.fecha_ingreso || null, vive_en_edificio: s ? s.vive_en_edificio : /con vivienda/i.test(e.ca) }; });
+    const estado_financiero = ((ex.ef as { t: string; f: { l: string; m: number }[] }[]) || []).map((c) => ({ titulo: String(c.t || ''), filas: (c.f || []).map((f) => ({ texto: String(f.l || ''), monto: r2(f.m) })) }));
     const con = (u.con as { nombre?: string; direccion?: string; cuit?: string }) || {};
     return { resultado: {
       administracion: u.adm || {}, consorcio: { nombre: con.nombre || '', direccion: con.direccion || '', cuit: con.cuit || '' },
       periodo: u.periodo, vencimiento_1: u.v1 || null, vencimiento_2: u.v2 || null, interes_mora_mensual_pct: u.mora ?? null,
       columnas: cols.map((c) => ({ titulo_pdf: c.tit, categoria: c.cat, total: r2(c.tot) })),
-      unidades, gastos, empleados,
+      unidades, gastos, empleados, sueldos, estado_financiero, notas: (ex.notas as string) || null, formas_pago: ex.fp || null,
       totales: { gastos: r2(u.tg), distribuido: r2(u.td) },
-      observaciones: [...((u.obs as string[]) || []), ...((g.obs as string[]) || [])],
+      observaciones: [...((u.obs as string[]) || []), ...((g.obs as string[]) || []),
+        ...(errorExtras ? [`No se pudo leer el detalle de sueldos, el estado financiero ni las notas (${errorExtras}). El resto se importa igual.`] : [])],
     } };
   };
 

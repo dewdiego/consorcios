@@ -18,15 +18,20 @@ type UnidadImp = {
   uf: number; depto: string; propietario: string;
   coef_a: number; coef_b: number; coef_c: number; coef_d: number;
   monto_a: number; monto_b: number; monto_c: number; monto_d: number;
-  saldo_anterior: number; intereses: number; redondeo?: number; total: number;
+  saldo_anterior: number; pagos?: number; intereses: number; redondeo?: number; total: number;
   email?: string; telefono?: string;   // no vienen en el PDF: se completan a mano
 };
 type Cfg = { nombre: string; direccion: string; cuit: string; vencimiento_1: string; vencimiento_2: string; recargo: string; interes: string; honorarios: string };
 type GastoImp = {
-  rubro_pdf: string; rubro_sistema: string; proveedor?: string | null; cuit_proveedor?: string | null;
-  descripcion: string; comprobante?: string | null; categoria: 'A' | 'B' | 'C' | 'D'; monto: number;
+  rubro_pdf: string; rubro_sistema: string; proveedor?: string | null; cuit_proveedor?: string | null; domicilio_proveedor?: string | null;
+  descripcion: string; comprobante?: string | null; tipo_comprobante?: string | null; categoria: 'A' | 'B' | 'C' | 'D'; monto: number;
 };
 type EmpleadoImp = { nombre: string; cuil?: string | null; cargo: string; categoria?: string | null; sueldo_basico: number; neto: number; fecha_ingreso?: string | null; vive_en_edificio?: boolean };
+type LineaRecibo = { concepto: string; monto: number };
+type SueldoImp = {
+  nombre: string; cuil?: string | null; cargo: string; categoria?: string | null; periodo?: string | null; fecha_ingreso?: string | null; vive_en_edificio?: boolean;
+  haberes: LineaRecibo[]; deducciones: LineaRecibo[]; bruto: number; total_deducciones: number; neto: number;
+};
 export type Resultado = {
   administracion?: { nombre?: string; cuit?: string; email?: string; telefono?: string; rpa?: string };
   consorcio: { nombre: string; direccion?: string; cuit?: string; clave_suterh?: string };
@@ -34,6 +39,9 @@ export type Resultado = {
   columnas: { titulo_pdf: string; categoria: 'A' | 'B' | 'C' | 'D'; total: number }[];
   unidades: UnidadImp[]; gastos: GastoImp[]; empleados?: EmpleadoImp[];
   totales: { gastos: number; distribuido: number }; observaciones?: string[];
+  // Lo que se guarda tal cual vino en el PDF para reimprimir la liquidación igual que la original
+  sueldos?: SueldoImp[]; estado_financiero?: { titulo: string; filas: { texto: string; monto: number }[] }[];
+  notas?: string | null; formas_pago?: { titular?: string | null; banco?: string | null; cuenta?: string | null; cbu?: string | null; alias?: string | null; sucursal?: string | null } | null;
 };
 
 const CARGOS = ['encargado', 'ayudante', 'suplente', 'personal_limpieza', 'vigilancia', 'otro'];
@@ -171,6 +179,12 @@ export function ImportarLiquidacion({ open, onClose, consorcioId, onImportado }:
       const { data: ya } = await supabase.from('liquidaciones').select('id').eq('consorcio_id', cid).eq('periodo', res.periodo).maybeSingle();
       if (ya) throw new Error(`Ya existe la liquidación ${res.periodo} en este consorcio. Eliminala antes de importar.`);
 
+      // Datos bancarios del PDF: se completan sólo si el consorcio no los tenía
+      if (res.formas_pago?.banco || res.formas_pago?.cbu) {
+        const { data: cb } = await supabase.from('consorcios').select('banco, cbu').eq('id', cid).maybeSingle();
+        await supabase.from('consorcios').update({ banco: cb?.banco || res.formas_pago.banco || null, cbu: cb?.cbu || res.formas_pago.cbu || null }).eq('id', cid);
+      }
+
       // Unidades (alta o actualización por número de UF)
       const { error: uErr } = await supabase.from('unidades').upsert(res.unidades.map((u) => ({
         consorcio_id: cid, uf: u.uf, depto: u.depto.trim(), propietario: u.propietario.trim(),
@@ -183,13 +197,16 @@ export function ImportarLiquidacion({ open, onClose, consorcioId, onImportado }:
       log.push(`${res.unidades.length} unidades cargadas/actualizadas`);
 
       // Proveedores
+      const empleadosPdf = new Set([...(res.empleados || []), ...(res.sueldos || [])].map((e) => e.nombre.trim().toLowerCase()));
+      for (const g of res.gastos) if (g.proveedor && empleadosPdf.has(g.proveedor.trim().toLowerCase())) g.proveedor = null;
       const nombres = [...new Set(res.gastos.map((g) => (g.proveedor || '').trim()).filter(Boolean))];
       const { data: provs } = await supabase.from('proveedores').select('id, nombre');
       const provId = new Map((provs || []).map((p) => [p.nombre.trim().toLowerCase(), p.id]));
       const nuevos = nombres.filter((n) => !provId.has(n.toLowerCase()));
       if (nuevos.length) {
+        const dato = (n: string, campo: 'cuit_proveedor' | 'domicilio_proveedor') => res.gastos.find((g) => (g.proveedor || '').trim() === n && g[campo])?.[campo] || null;
         const { data: ins } = await supabase.from('proveedores').insert(nuevos.map((n) => ({
-          nombre: n, cuit: res.gastos.find((g) => (g.proveedor || '').trim() === n)?.cuit_proveedor || null,
+          nombre: n, cuit: dato(n, 'cuit_proveedor'), direccion: dato(n, 'domicilio_proveedor'),
         }))).select('id, nombre');
         for (const p of ins || []) provId.set(p.nombre.trim().toLowerCase(), p.id);
         log.push(`${nuevos.length} proveedores nuevos`);
@@ -214,7 +231,12 @@ export function ImportarLiquidacion({ open, onClose, consorcioId, onImportado }:
         recargo_2do_venc_pct: config.recargo_2do_venc_pct, interes_mora_pct: config.interes_mora_mensual_pct,
         total_gastos: totalGastos, total_distribuido: totalDistribuido,
         cerrada_por: `${usuario} (importación PDF)`, cerrada_at: new Date().toISOString(),
-        notas: `Importada desde PDF${res.administracion?.nombre ? ` de ${res.administracion.nombre}` : ''}. Columnas: ${res.columnas.map((c) => `${c.categoria}=${c.titulo_pdf}`).join(', ')}.`,
+        notas: res.notas?.trim() || null,
+        datos_importados: {
+          origen: `PDF${res.administracion?.nombre ? ` de ${res.administracion.nombre}` : ''}`, columnas: res.columnas,
+          sueldos: res.sueldos || [], estado_financiero: res.estado_financiero || [], formas_pago: res.formas_pago || null,
+          pagos: Object.fromEntries(res.unidades.filter((u) => Number(u.pagos)).map((u) => [u.uf, round2(Number(u.pagos))])),
+        },
       }).select().single();
       if (lErr) throw new Error(`Liquidación: ${lErr.message}`);
       liquidacionCreada = liq.id;
@@ -226,10 +248,11 @@ export function ImportarLiquidacion({ open, onClose, consorcioId, onImportado }:
         categoria: g.categoria, monto: round2(g.monto),
         monto_a: g.categoria === 'A' ? round2(g.monto) : 0, monto_b: g.categoria === 'B' ? round2(g.monto) : 0,
         monto_c: g.categoria === 'C' ? round2(g.monto) : 0, monto_d: g.categoria === 'D' ? round2(g.monto) : 0,
-        fecha: ultimoDia, comprobante: g.comprobante || null, pagado: true, fecha_pago: ultimoDia, periodo_facturado: res.periodo,
+        fecha: ultimoDia, comprobante: g.comprobante || null, ...(g.tipo_comprobante ? { tipo_comprobante: g.tipo_comprobante } : {}), pagado: true, fecha_pago: ultimoDia, periodo_facturado: res.periodo,
       })));
       if (gErr) throw new Error(`Gastos: ${gErr.message}`);
       log.push(`${res.gastos.length} gastos por ${fmtMoney(totalGastos)}`);
+      if (res.sueldos?.length) log.push(`${res.sueldos.length} recibos de sueldo con su detalle`);
 
       // Cupones tal cual el PDF
       const { error: cuErr } = await supabase.from('cupones').insert(res.unidades.map((u) => ({

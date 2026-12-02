@@ -1,6 +1,7 @@
 import { supabase, type Administracion, type AjusteUnidad, type Consorcio, type Juicio, type Cupon, type Gasto, type Liquidacion, type Rubro, type SueldoLiquidacion, type Unidad } from './supabase';
 import { fmtDate, fmtMoney, periodoLabel, round2 } from './engine';
 import { escHtml, imprimirHtml } from './imprimir';
+import { PORTAL_URL } from './config';
 import QRCode from 'qrcode';
 import { jsPDF } from 'jspdf';
 import { applyPlugin, type UserOptions } from 'jspdf-autotable';
@@ -27,6 +28,15 @@ const GRIS: [number, number, number] = [241, 245, 249];
 const strip = (h: string) => h.replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&');
 const n = (v: unknown) => fmtMoney(Number(v) || 0);
 
+/** Lo que una liquidación importada desde PDF guarda tal cual vino, para reimprimirla igual que la original. */
+type DatosImportados = {
+  sueldos?: { nombre: string; cuil?: string | null; cargo: string; categoria?: string | null; periodo?: string | null; fecha_ingreso?: string | null; vive_en_edificio?: boolean;
+    haberes: { concepto: string; monto: number }[]; deducciones: { concepto: string; monto: number }[]; bruto: number; total_deducciones: number; neto: number }[];
+  estado_financiero?: { titulo: string; filas: { texto: string; monto: number }[] }[];
+  formas_pago?: { titular?: string | null; banco?: string | null; cuenta?: string | null; cbu?: string | null; alias?: string | null; sucursal?: string | null } | null;
+  pagos?: Record<string, number>;
+};
+
 export async function imprimirResumenExpensas(liq: Liquidacion, consorcio: Consorcio, simulacion = false) {
   const [{ data: adm }, { data: gastos }, { data: cupones }, { data: rubros }, { data: unidades }, { data: cuentas }, { data: movs }, { data: anterior }, { data: ops }, { data: impagos }] = await Promise.all([
     supabase.from('administracion').select('*').limit(1).maybeSingle(),
@@ -40,8 +50,19 @@ export async function imprimirResumenExpensas(liq: Liquidacion, consorcio: Conso
     supabase.from('ordenes_pago').select('monto').eq('consorcio_id', liq.consorcio_id).eq('estado', 'pendiente'),
     supabase.from('gastos').select('monto').eq('consorcio_id', liq.consorcio_id).eq('pagado', false).is('orden_pago_id', null),
   ]);
-  const { data: sueldosData } = await supabase.from('sueldo_liquidaciones').select('*, empleados(*)').eq('consorcio_id', liq.consorcio_id).eq('periodo', liq.periodo);
-  const sueldos = (sueldosData || []) as SueldoLiquidacion[];
+  const imp = (liq as Liquidacion & { datos_importados?: DatosImportados | null }).datos_importados || null;
+  // Sueldos: los pagados dentro de esta liquidación (el sueldo de octubre suele ir en la expensa de noviembre) o, si no hay, los del mismo período
+  const idsGastos = ((gastos || []) as { id: string }[]).map((g) => g.id);
+  let { data: sueldosData } = await supabase.from('sueldo_liquidaciones').select('*, empleados(*)').in('gasto_id', idsGastos.length ? idsGastos : ['00000000-0000-0000-0000-000000000000']);
+  if (!sueldosData?.length) ({ data: sueldosData } = await supabase.from('sueldo_liquidaciones').select('*, empleados(*)').eq('consorcio_id', liq.consorcio_id).eq('periodo', liq.periodo));
+  let sueldos = (sueldosData || []) as SueldoLiquidacion[];
+  // Liquidación importada: el detalle del recibo viene del PDF (sin contribuciones por empleado: están en los gastos)
+  const sueldosImportados = !sueldos.length && !!imp?.sueldos?.length;
+  if (sueldosImportados) sueldos = imp!.sueldos!.map((s) => ({
+    periodo: s.periodo || liq.periodo, bruto: s.bruto, no_remunerativo: 0, aportes: s.total_deducciones, descuentos: 0, neto: s.neto, contribuciones: 0, costo_total: 0,
+    detalle: [...s.haberes.map((l) => ({ tipo: 'rem', concepto: l.concepto, monto: l.monto })), ...s.deducciones.map((l) => ({ tipo: 'desc', concepto: l.concepto, monto: l.monto }))],
+    empleados: { nombre: s.nombre, cuil: s.cuil || '', cargo: s.cargo, categoria: s.categoria || '', antiguedad_fecha: s.fecha_ingreso || null, vive_en_edificio: !!s.vive_en_edificio },
+  }) as unknown as SueldoLiquidacion);
   const [{ data: juiciosData }, { data: ajustesData }] = await Promise.all([
     supabase.from('juicios').select('*').eq('consorcio_id', liq.consorcio_id).eq('estado', 'activo').order('created_at'),
     supabase.from('ajustes_unidad').select('*, unidades(uf, depto)').eq('consorcio_id', liq.consorcio_id).or(liq.estado === 'abierta' ? `liquidacion_id.eq.${liq.id},liquidacion_id.is.null` : `liquidacion_id.eq.${liq.id}`).order('created_at'),
@@ -61,6 +82,8 @@ export async function imprimirResumenExpensas(liq: Liquidacion, consorcio: Conso
   const pagosPorUnidad: Record<string, number> = {};
   for (const p of (pagosRec || []) as { unidad_id: string; monto: number }[]) pagosPorUnidad[p.unidad_id] = round2((pagosPorUnidad[p.unidad_id] || 0) + Number(p.monto));
 
+  if (imp?.pagos) for (const c of cs) { const pg = Number(imp.pagos[String((c.unidades || us.find((x) => x.id === c.unidad_id))?.uf)] || 0); if (pg && !pagosPorUnidad[c.unidad_id]) pagosPorUnidad[c.unidad_id] = pg; }
+
   // Totales por columna
   const tot = { a: 0, b: 0, c: 0, d: 0 };
   for (const g of gs) { tot.a += Number(g.monto_a); tot.b += Number(g.monto_b); tot.c += Number(g.monto_c); tot.d += Number(g.monto_d); }
@@ -69,7 +92,8 @@ export async function imprimirResumenExpensas(liq: Liquidacion, consorcio: Conso
 
   // Gastos por rubro
   const grupos = [...rs.map((r) => ({ nombre: r.nombre, items: gs.filter((g) => g.rubro_id === r.id) })), { nombre: 'Sin rubro', items: gs.filter((g) => !g.rubro_id) }].filter((x) => x.items.length);
-  const filaGasto = (g: Gasto) => `<tr><td>${escHtml(g.descripcion)}${g.proveedores?.nombre ? ` <span class="mut">· ${escHtml(g.proveedores.nombre)}${g.proveedores.cuit ? ` · CUIT ${escHtml(g.proveedores.cuit)}` : ''}</span>` : ''}${g.comprobante ? ` <span class="mut chico">· ${escHtml(g.tipo_comprobante || '')} ${escHtml(g.comprobante)}</span>` : ''}${g.periodo_facturado ? ` <span class="mut chico">· ${escHtml(g.periodo_facturado)}</span>` : ''}</td>${colsUsadas.map((c) => `<td class="n">${Number(g[`monto_${c.key}` as keyof Gasto]) ? n(g[`monto_${c.key}` as keyof Gasto]) : ''}</td>`).join('')}<td class="n"><b>${n(g.monto)}</b></td></tr>`;
+  const perTxt = (p: string) => (/^\d{4}-\d{2}$/.test(p) ? periodoLabel(p) : p);
+  const filaGasto = (g: Gasto) => `<tr><td>${escHtml(g.descripcion)}${g.proveedores?.nombre ? ` <span class="mut">· ${escHtml(g.proveedores.nombre)}${g.proveedores.cuit ? ` · CUIT ${escHtml(g.proveedores.cuit)}` : ''}</span>` : ''}${g.comprobante ? ` <span class="mut chico">· ${escHtml(g.tipo_comprobante || '')} ${escHtml(g.comprobante)}</span>` : ''}${g.periodo_facturado ? ` <span class="mut chico">· ${escHtml(perTxt(g.periodo_facturado))}</span>` : ''}</td>${colsUsadas.map((c) => `<td class="n">${Number(g[`monto_${c.key}` as keyof Gasto]) ? n(g[`monto_${c.key}` as keyof Gasto]) : ''}</td>`).join('')}<td class="n"><b>${n(g.monto)}</b></td></tr>`;
   const tablaGastos = grupos.map((gr, i) => {
     const sub = round2(gr.items.reduce((s, g) => s + Number(g.monto), 0));
     return `<tr class="rubro"><td colspan="${colsUsadas.length + 2}">${i + 1}. ${escHtml(gr.nombre.toUpperCase())} <span class="chico">(${totalGastos ? (sub / totalGastos * 100).toFixed(1) : 0}%)</span></td></tr>${gr.items.map(filaGasto).join('')}<tr class="sub"><td class="n" colspan="${colsUsadas.length + 1}">Total ${escHtml(gr.nombre)}</td><td class="n">${n(sub)}</td></tr>`;
@@ -90,6 +114,13 @@ export async function imprimirResumenExpensas(liq: Liquidacion, consorcio: Conso
   const deudasAnteriores = round2(cs.reduce((s, c) => s + Math.max(0, Number(c.saldo_anterior)), 0));
   const aPagar = round2(((ops || []) as { monto: number }[]).reduce((s, o) => s + Number(o.monto), 0) + ((impagos || []) as { monto: number }[]).reduce((s, g) => s + Number(g.monto), 0));
 
+  type Cuadro = { titulo: string; filas: [string, number][] };   // la última fila de cada cuadro va resaltada
+  const efImp = (imp?.estado_financiero || []).filter((c) => c.filas?.length).map((c): Cuadro => ({ titulo: c.titulo.toUpperCase(), filas: c.filas.map((f) => [f.texto, Number(f.monto) || 0]) }));
+  const esPatrimonial = (c: Cuadro) => /patrimonial/i.test(c.titulo);
+  const cuadrosCaja: Cuadro[] = efImp.length ? efImp.filter((c) => !esPatrimonial(c)) : [{ titulo: 'RESUMEN DE MOVIMIENTOS CAJA', filas: [['SALDO INICIAL', saldoInicial], ['INGRESOS DEL MES (cobros de expensas y otros)', ingresos], ['EGRESOS POR GASTOS DEL MES', -egresos], ['SALDO AL CIERRE', saldoCierre]] }];
+  const cuadroPatrimonial: Cuadro = efImp.find(esPatrimonial) || { titulo: 'ESTADO PATRIMONIAL', filas: [['DISPONIBILIDADES AL CIERRE', saldoCierre], ['EXPENSAS A COBRAR POR GASTOS', expensasACobrar], ['DEUDAS E INTERESES A COBRAR', deudasAnteriores], ['PROVEEDORES A PAGAR', -aPagar], ['PATRIMONIO NETO AL CIERRE', round2(saldoCierre + expensasACobrar - aPagar)]] };
+  const cuadroHtml = (c: Cuadro) => `<div class="subh">${escHtml(c.titulo)}</div><table class="t">${c.filas.map(([l, m], i) => `<tr${i === c.filas.length - 1 ? ' class="total"' : ''}><td>${escHtml(l)}</td><td class="n">${n(m)}</td></tr>`).join('')}</table>`;
+
   // Estado de cuentas y prorrateo
   const coef = (u: Unidad | undefined, k: 'a' | 'b' | 'c' | 'd') => Number(u?.[`coef_${k}` as keyof Unidad] || 0);
   const hayOtros = cs.some((c) => Number(c.otros || 0) !== 0);
@@ -105,18 +136,26 @@ export async function imprimirResumenExpensas(liq: Liquidacion, consorcio: Conso
 
   const titulo = `${simulacion ? 'SIMULACIÓN · ' : ''}EXPENSAS - Liquidación de ${escHtml(liq.nombre || periodoLabel(liq.periodo))}`;
   const sec = (h: string, cuerpo: string, ref = '', extra = 'corta') => `<div class="sec ${extra}"><div class="sec-h">${ref ? `<span class="ref">${ref}</span>` : ''}<span>${h}</span></div><div class="sec-b">${cuerpo}</div></div>`;
-  const fp = [consorcio.banco ? `LAS EXPENSAS SE DEPOSITAN EN ${escHtml(consorcio.banco.toUpperCase())}` : '', consorcio.cbu ? `CBU / CTA: ${escHtml(consorcio.cbu)}` : '', a?.email ? `COMPROBANTE POR MAIL A: <b>${escHtml(a.email)}</b>` : '', a?.telefono ? `WA ${escHtml(a.telefono)}` : ''].filter(Boolean);
+  const fpi = imp?.formas_pago;
+  const fp = fpi && (fpi.cbu || fpi.alias || fpi.cuenta) ? [
+    'DEPÓSITO O TRANSFERENCIA', fpi.titular ? `Titular: <b>${escHtml(fpi.titular)}</b>` : '', consorcio.cuit ? `CUIT: ${escHtml(consorcio.cuit)}` : '', fpi.banco ? `Banco: ${escHtml(fpi.banco)}` : '',
+    fpi.cuenta ? `N° de cuenta: ${escHtml(fpi.cuenta)}` : '', fpi.cbu ? `CBU: <b>${escHtml(fpi.cbu)}</b>` : '', fpi.alias ? `Alias: <b>${escHtml(fpi.alias)}</b>` : '', fpi.sucursal ? `Sucursal: ${escHtml(fpi.sucursal)}` : '',
+    a?.email ? `COMPROBANTE POR MAIL A: <b>${escHtml(a.email)}</b>` : '', a?.telefono ? `WA ${escHtml(a.telefono)}` : '',
+  ].filter(Boolean) : [consorcio.banco ? `LAS EXPENSAS SE DEPOSITAN EN ${escHtml(consorcio.banco.toUpperCase())}` : '', consorcio.cbu ? `CBU / CTA: ${escHtml(consorcio.cbu)}` : '', a?.email ? `COMPROBANTE POR MAIL A: <b>${escHtml(a.email)}</b>` : '', a?.telefono ? `WA ${escHtml(a.telefono)}` : ''].filter(Boolean);
 
   // Remuneraciones al personal (detalle del recibo de cada empleado del período), como exige la Ley 941
+  const cargoTxt = (e: SueldoLiquidacion['empleados']) => (sueldosImportados ? e?.cargo || '' : `${(e?.cargo || '').replace('_', ' ')}${e?.vive_en_edificio ? ' con vivienda' : ' sin vivienda'}`);
   const bloqueSueldos = sueldos.map((sl) => {
     const e = sl.empleados; const lineas = sl.detalle || [];
     const li = (tipo: 'rem' | 'norem' | 'desc') => lineas.filter((x) => x.tipo === tipo).map((x) => `<tr><td>${escHtml(x.concepto)}${x.detalle ? ` <span class="mut">(${escHtml(x.detalle)})</span>` : ''}</td><td class="n">${n(x.monto)}</td></tr>`).join('');
-    return `<div class="emp"><div class="cols3" style="margin-bottom:4px"><div>Apellido / Nombre: <b>${escHtml(e?.nombre || '')}</b><br>Cargo: <b>${escHtml((e?.cargo || '').replace('_', ' '))}${e?.vive_en_edificio ? ' con vivienda' : ' sin vivienda'}</b></div><div>CUIL: <b>${escHtml(e?.cuil || '')}</b><br>Categoría: <b>${escHtml(e?.categoria || '')}</b></div><div>Período: <b>${escHtml(periodoLabel(sl.periodo))}</b><br>Fecha ingreso: <b>${fmtDate(e?.antiguedad_fecha)}</b></div></div>
-      <table class="t"><tr class="sub"><td>Haberes remunerativos</td><td class="n">${n(sl.bruto)}</td></tr>${li('rem')}${Number(sl.no_remunerativo) ? `<tr class="sub"><td>No remunerativo</td><td class="n">${n(sl.no_remunerativo)}</td></tr>${li('norem')}` : ''}<tr class="sub"><td>Deducciones</td><td class="n">${n(round2(Number(sl.aportes) + Number(sl.descuentos)))}</td></tr>${li('desc')}<tr class="total"><td>Total neto</td><td class="n">${n(sl.neto)}</td></tr><tr><td>Contribuciones patronales (a cargo del consorcio)</td><td class="n">${n(sl.contribuciones)}</td></tr><tr class="total"><td>Costo total del período</td><td class="n">${n(sl.costo_total)}</td></tr></table></div>`;
+    return `<div class="emp"><div class="cols3" style="margin-bottom:4px"><div>Apellido / Nombre: <b>${escHtml(e?.nombre || '')}</b><br>Cargo: <b>${escHtml(cargoTxt(e))}</b></div><div>CUIL: <b>${escHtml(e?.cuil || '')}</b><br>Categoría: <b>${escHtml(e?.categoria || '')}</b></div><div>Período: <b>${escHtml(periodoLabel(sl.periodo))}</b><br>Fecha ingreso: <b>${fmtDate(e?.antiguedad_fecha)}</b></div></div>
+      <table class="t"><tr class="sub"><td>Haberes remunerativos</td><td class="n">${n(sl.bruto)}</td></tr>${li('rem')}${Number(sl.no_remunerativo) ? `<tr class="sub"><td>No remunerativo</td><td class="n">${n(sl.no_remunerativo)}</td></tr>${li('norem')}` : ''}<tr class="sub"><td>Deducciones</td><td class="n">${n(round2(Number(sl.aportes) + Number(sl.descuentos)))}</td></tr>${li('desc')}<tr class="total"><td>Total neto</td><td class="n">${n(sl.neto)}</td></tr>${sueldosImportados ? '' : `<tr><td>Contribuciones patronales (a cargo del consorcio)</td><td class="n">${n(sl.contribuciones)}</td></tr><tr class="total"><td>Costo total del período</td><td class="n">${n(sl.costo_total)}</td></tr>`}</table></div>`;
   }).join('');
 
   const qrAfip = await qr('https://www.afip.gob.ar/aportesenlinea');
-  const qrComp = consorcio.url_comprobantes ? await qr(consorcio.url_comprobantes) : '';
+  // Comprobantes: la carpeta externa si está cargada; si no, el portal de vecinos (cuando el consorcio muestra las facturas ahí)
+  const urlComp = consorcio.url_comprobantes || (consorcio.mostrar_facturas_portal ? PORTAL_URL : '');
+  const qrComp = urlComp ? await qr(urlComp) : '';
   const qrRegl = consorcio.url_reglamento ? await qr(consorcio.url_reglamento) : '';
 
   const html = `
@@ -130,13 +169,12 @@ export async function imprimirResumenExpensas(liq: Liquidacion, consorcio: Conso
       </div></div>
     ${sec('IMPORTANTE', `En caso de urgencia &nbsp; ${escHtml(a?.telefono || '')} &nbsp; ${escHtml(a?.nombre || '')}`)}
     ${sec('ENLACES DE ACCESO', `<div class="cols2"><div class="qrrow">${qrAfip}<div class="chico">Mediante el siguiente enlace <b>https://www.afip.gob.ar/aportesenlinea</b> o QR, podrá ingresar a los datos acerca del estado de los pagos efectuados correspondientes a los aportes y contribuciones a la seguridad social, con clave fiscal y el CUIL del empleado.</div></div>
-      <div class="qrrow">${consorcio.url_comprobantes ? `${qrComp}<div class="chico">Mediante el <b>siguiente link</b> o QR podrá acceder al listado de comprobantes ingresados por el administrador, correspondientes al período actual.</div>` : '<div class="chico mut">Los comprobantes de cada gasto se consultan en el portal de vecinos.</div>'}</div></div>`, '(Conf disp DI-2024-1146-GCABA-DGDYPC)')}
+      <div class="qrrow">${urlComp ? `${qrComp}<div class="chico">Mediante el <b>siguiente link</b>${consorcio.url_comprobantes ? '' : ` <b>${escHtml(urlComp)}</b>`} o QR podrá acceder al listado de comprobantes ingresados por el administrador, correspondientes al período actual.</div>` : '<div class="chico mut">Los comprobantes de cada gasto se consultan en el portal de vecinos.</div>'}</div></div>`, '(Conf disp DI-2024-1146-GCABA-DGDYPC)')}
     ${qrRegl ? sec('REGLAMENTO DE COPROPIEDAD', `<div class="qrrow">${qrRegl}<div class="chico">Mediante el siguiente link o QR podrá consultar el reglamento de copropiedad del consorcio: <b>${escHtml(consorcio.url_reglamento)}</b></div></div>`) : ''}
     ${sueldos.length ? sec('REMUNERACIONES AL PERSONAL Y CARGAS SOCIALES', bloqueSueldos, '(Conf. Art. 10 inc d Ley Nº 941)', '') : ''}
     ${sec('DETALLE DE GASTOS DEL PERÍODO', `<table class="t"><thead><tr><th>RUBROS - CONCEPTO</th>${colsUsadas.map((c) => `<th class="n">${c.titulo}</th>`).join('')}<th class="n">TOTAL</th></tr></thead><tbody>${tablaGastos}</tbody></table>`, '(Conf. Art. 10 inc e y f Ley Nº 941)', '')}
     ${sec('TOTAL DE GASTOS', `<table class="t"><thead><tr><th></th>${colsUsadas.map((c) => `<th class="n">${c.titulo}</th>`).join('')}<th class="n">TOTAL</th></tr></thead><tbody><tr class="total"><td>TOTALES</td>${colsUsadas.map((c) => `<td class="n">${n(tot[c.key])}</td>`).join('')}<td class="n">${n(totalGastos)}</td></tr></tbody></table>`)}
-    ${sec('ESTADO FINANCIERO', `<div class="subh">RESUMEN DE MOVIMIENTOS CAJA</div><table class="t"><tr class="sub"><td>SALDO INICIAL</td><td class="n">${n(saldoInicial)}</td></tr><tr><td>INGRESOS DEL MES (cobros de expensas y otros)</td><td class="n">${n(ingresos)}</td></tr><tr><td>EGRESOS POR GASTOS DEL MES</td><td class="n">${n(-egresos)}</td></tr><tr class="total"><td>SALDO AL CIERRE</td><td class="n">${n(saldoCierre)}</td></tr></table>
-      <div class="subh">ESTADO PATRIMONIAL</div><table class="t"><tr><td>DISPONIBILIDADES AL CIERRE</td><td class="n">${n(saldoCierre)}</td></tr><tr><td>EXPENSAS A COBRAR POR GASTOS</td><td class="n">${n(expensasACobrar)}</td></tr><tr><td>DEUDAS E INTERESES A COBRAR</td><td class="n">${n(deudasAnteriores)}</td></tr><tr><td>PROVEEDORES A PAGAR</td><td class="n">${n(-aPagar)}</td></tr><tr class="total"><td>PATRIMONIO NETO AL CIERRE</td><td class="n">${n(round2(saldoCierre + expensasACobrar - aPagar))}</td></tr></table>`, '(Conf. Art. 10 inc c e i Ley Nº 941)')}
+    ${sec('ESTADO FINANCIERO', [...cuadrosCaja, cuadroPatrimonial].map(cuadroHtml).join(''), '(Conf. Art. 10 inc c e i Ley Nº 941)')}
     ${sec('DATOS DE JUICIOS', juicios.length ? `<table class="t chico"><thead><tr><th>Carátula</th><th>Expediente</th><th>Juzgado</th><th>Objeto</th><th class="n">Monto reclamado</th><th>Estado</th></tr></thead><tbody>${juicios.map((j) => `<tr><td>${escHtml(j.caratula)}</td><td>${escHtml(j.expediente || '')}</td><td>${escHtml(j.juzgado || '')}</td><td>${escHtml(j.objeto || '')}</td><td class="n">${j.monto_reclamado ? n(j.monto_reclamado) : ''}</td><td>${escHtml(j.comentario || '')}</td></tr>`).join('')}</tbody></table>` : '<p class="center mut">No hay juicios vigentes informados</p>', '(Conf. Art. 10 inc h Ley Nº 941)')}
     ${ajustes.length ? sec('MULTAS, RESERVAS Y AJUSTES', `<table class="t chico"><thead><tr><th>UF</th><th>Depto.</th><th>Tipo</th><th>Concepto</th><th class="n">Importe</th></tr></thead><tbody>${ajustes.map((x) => `<tr><td>${String(x.unidades?.uf ?? '').padStart(3, '0')}</td><td>${escHtml(x.unidades?.depto || '')}</td><td>${TIPO_AJ[x.tipo] || x.tipo}</td><td>${escHtml(x.concepto)}</td><td class="n">${n(x.monto_aplicado ?? x.monto)}</td></tr>`).join('')}</tbody></table>`) : ''}
     ${cs.length ? `<div class="sec apaisado"><div class="sec-h"><span>ESTADO DE CUENTAS Y PRORRATEO DE GASTOS</span></div><div class="sec-b">
@@ -189,10 +227,10 @@ export async function imprimirResumenExpensas(liq: Liquidacion, consorcio: Conso
     const qrA = await qrData('https://www.afip.gob.ar/aportesenlinea');
     doc.addImage(qrA, 'PNG', M + 2, y, 24, 24);
     doc.setFontSize(7); doc.text(doc.splitTextToSize('Mediante el siguiente enlace https://www.afip.gob.ar/aportesenlinea o QR, podrá ingresar a los datos acerca del estado de los pagos efectuados correspondientes a los aportes y contribuciones a la seguridad social, con clave fiscal y el CUIL del empleado.', W / 2 - 32), M + 29, y + 3);
-    if (consorcio.url_comprobantes) {
-      const qrC = await qrData(consorcio.url_comprobantes);
+    if (urlComp) {
+      const qrC = await qrData(urlComp);
       doc.addImage(qrC, 'PNG', M + W / 2 + 2, y, 24, 24);
-      doc.text(doc.splitTextToSize('Mediante el siguiente link o QR podrá acceder al listado de comprobantes ingresados por el administrador, correspondientes al período actual.', W / 2 - 32), M + W / 2 + 29, y + 3);
+      doc.text(doc.splitTextToSize(`Mediante el siguiente link ${consorcio.url_comprobantes ? '' : `${urlComp} `}o QR podrá acceder al listado de comprobantes ingresados por el administrador, correspondientes al período actual.`, W / 2 - 32), M + W / 2 + 29, y + 3);
     } else doc.text(doc.splitTextToSize('Los comprobantes de cada gasto se consultan en el portal de vecinos.', W / 2 - 6), M + W / 2 + 2, y + 3);
     y += 28;
     if (consorcio.url_reglamento) {
@@ -208,7 +246,7 @@ export async function imprimirResumenExpensas(liq: Liquidacion, consorcio: Conso
       for (const sl of sueldos) {
         const e = sl.empleados; const lineas = sl.detalle || [];
         autoTable(doc, { startY: y, margin: { left: M, right: M }, theme: 'plain', styles: { fontSize: 7.5, cellPadding: 1 }, body: [[
-          `Apellido / Nombre: ${e?.nombre || ''}\nCargo: ${(e?.cargo || '').replace('_', ' ')}${e?.vive_en_edificio ? ' con vivienda' : ' sin vivienda'}`,
+          `Apellido / Nombre: ${e?.nombre || ''}\nCargo: ${cargoTxt(e)}`,
           `CUIL: ${e?.cuil || ''}\nCategoría: ${e?.categoria || ''}`, `Período: ${periodoLabel(sl.periodo)}\nFecha ingreso: ${fmtDate(e?.antiguedad_fecha)}`]] });
         y = fin() + 1;
         const li = (tipo: string) => lineas.filter((x) => x.tipo === tipo).map((x) => [`   ${x.concepto}${x.detalle ? ` (${x.detalle})` : ''}`, dinero(x.monto)]);
@@ -217,8 +255,8 @@ export async function imprimirResumenExpensas(liq: Liquidacion, consorcio: Conso
           ...(Number(sl.no_remunerativo) ? [[{ content: 'No remunerativo', styles: { fontStyle: 'bold' } }, { content: dinero(sl.no_remunerativo), styles: { fontStyle: 'bold', halign: 'right' } }], ...li('norem')] : []),
           [{ content: 'Deducciones', styles: { fontStyle: 'bold' } }, { content: dinero(round2(Number(sl.aportes) + Number(sl.descuentos))), styles: { fontStyle: 'bold', halign: 'right' } }], ...li('desc'),
           [{ content: 'Total neto', styles: { fontStyle: 'bold', fillColor: GRIS } }, { content: dinero(sl.neto), styles: { fontStyle: 'bold', halign: 'right', fillColor: GRIS } }],
-          ['Contribuciones patronales (a cargo del consorcio)', dinero(sl.contribuciones)],
-          [{ content: 'Costo total del período', styles: { fontStyle: 'bold', fillColor: GRIS } }, { content: dinero(sl.costo_total), styles: { fontStyle: 'bold', halign: 'right', fillColor: GRIS } }],
+          ...(sueldosImportados ? [] : [['Contribuciones patronales (a cargo del consorcio)', dinero(sl.contribuciones)],
+            [{ content: 'Costo total del período', styles: { fontStyle: 'bold', fillColor: GRIS } }, { content: dinero(sl.costo_total), styles: { fontStyle: 'bold', halign: 'right', fillColor: GRIS } }]]),
         ];
         tabla({ theme: 'striped', body, columnStyles: { 1: { halign: 'right', cellWidth: 35 } } });
       }
@@ -231,7 +269,7 @@ export async function imprimirResumenExpensas(liq: Liquidacion, consorcio: Conso
     grupos.forEach((gr, i) => {
       const sub = round2(gr.items.reduce((x, g) => x + Number(g.monto), 0));
       bodyG.push([{ content: `${i + 1}. ${gr.nombre.toUpperCase()}  (${totalGastos ? (sub / totalGastos * 100).toFixed(1) : 0}%)`, colSpan: headG.length, styles: { fontStyle: 'bold', fillColor: GRIS } }]);
-      for (const g of gr.items) bodyG.push([`${g.descripcion}${g.proveedores?.nombre ? ` · ${g.proveedores.nombre}` : ''}${g.comprobante ? ` · ${g.tipo_comprobante || ''} ${g.comprobante}` : ''}${g.periodo_facturado ? ` · ${g.periodo_facturado}` : ''}`, ...colsUsadas.map((c) => Number(g[`monto_${c.key}` as keyof Gasto]) ? dinero(g[`monto_${c.key}` as keyof Gasto]) : ''), { content: dinero(g.monto), styles: { fontStyle: 'bold', ...right } }]);
+      for (const g of gr.items) bodyG.push([`${g.descripcion}${g.proveedores?.nombre ? ` · ${g.proveedores.nombre}${g.proveedores.cuit ? ` · CUIT ${g.proveedores.cuit}` : ''}` : ''}${g.comprobante ? ` · ${g.tipo_comprobante || ''} ${g.comprobante}` : ''}${g.periodo_facturado ? ` · ${perTxt(g.periodo_facturado)}` : ''}`, ...colsUsadas.map((c) => Number(g[`monto_${c.key}` as keyof Gasto]) ? dinero(g[`monto_${c.key}` as keyof Gasto]) : ''), { content: dinero(g.monto), styles: { fontStyle: 'bold', ...right } }]);
       bodyG.push([{ content: `Total ${gr.nombre}`, colSpan: headG.length - 1, styles: { fontStyle: 'bold', halign: 'right' } }, { content: dinero(sub), styles: { fontStyle: 'bold', ...right } }]);
     });
     const colStyles: Record<number, { halign: 'right'; cellWidth?: number }> = {}; for (let i = 1; i < headG.length; i++) colStyles[i] = { halign: 'right', cellWidth: 30 };
@@ -243,12 +281,18 @@ export async function imprimirResumenExpensas(liq: Liquidacion, consorcio: Conso
     // Estado financiero + patrimonial (dos tablas lado a lado)
     barra('ESTADO FINANCIERO', '(Conf. Art. 10 inc c e i Ley Nº 941)');
     const y0 = y; const mitad = W / 2 - 2;
-    autoTable(doc, { startY: y0, margin: { left: M, right: M + mitad + 4 }, tableWidth: mitad, theme: 'grid', styles: { fontSize: 7.5, cellPadding: 1.2, lineColor: [203, 213, 225], lineWidth: 0.15 }, head: [[{ content: 'RESUMEN DE MOVIMIENTOS CAJA', colSpan: 2, styles: { halign: 'center', fillColor: [226, 232, 240], textColor: [30, 41, 59] } }]],
-      body: [['SALDO INICIAL', dinero(saldoInicial)], ['INGRESOS DEL MES', dinero(ingresos)], ['EGRESOS POR GASTOS DEL MES', dinero(-egresos)], [{ content: 'SALDO AL CIERRE', styles: { fontStyle: 'bold', fillColor: GRIS } }, { content: dinero(saldoCierre), styles: { fontStyle: 'bold', fillColor: GRIS, ...right } }]] as never, columnStyles: { 1: { halign: 'right' } } });
-    const yA = fin();
-    autoTable(doc, { startY: y0, margin: { left: M + mitad + 4, right: M }, tableWidth: mitad, theme: 'grid', styles: { fontSize: 7.5, cellPadding: 1.2, lineColor: [203, 213, 225], lineWidth: 0.15 }, head: [[{ content: 'ESTADO PATRIMONIAL', colSpan: 2, styles: { halign: 'center', fillColor: [226, 232, 240], textColor: [30, 41, 59] } }]],
-      body: [['DISPONIBILIDADES AL CIERRE', dinero(saldoCierre)], ['EXPENSAS A COBRAR POR GASTOS', dinero(expensasACobrar)], ['DEUDAS E INTERESES A COBRAR', dinero(deudasAnteriores)], ['PROVEEDORES A PAGAR', dinero(-aPagar)], [{ content: 'PATRIMONIO NETO AL CIERRE', styles: { fontStyle: 'bold', fillColor: GRIS } }, { content: dinero(round2(saldoCierre + expensasACobrar - aPagar)), styles: { fontStyle: 'bold', fillColor: GRIS, ...right } }]] as never, columnStyles: { 1: { halign: 'right' } } });
-    y = Math.max(yA, fin()) + 3;
+    const cuadroPdf = (c: Cuadro, izq: boolean, desde: number) => {
+      autoTable(doc, { startY: desde, margin: izq ? { left: M, right: M + mitad + 4 } : { left: M + mitad + 4, right: M }, tableWidth: mitad, theme: 'grid', styles: { fontSize: 7.5, cellPadding: 1.2, lineColor: [203, 213, 225], lineWidth: 0.15 }, head: [[{ content: c.titulo, colSpan: 2, styles: { halign: 'center', fillColor: [226, 232, 240], textColor: [30, 41, 59] } }]],
+        body: c.filas.map(([l, m], i) => (i === c.filas.length - 1 ? [{ content: l, styles: { fontStyle: 'bold', fillColor: GRIS } }, { content: dinero(m), styles: { fontStyle: 'bold', fillColor: GRIS, ...right } }] : [l, dinero(m)])) as never, columnStyles: { 1: { halign: 'right' } } });
+      return fin();
+    };
+    const paginaEf = doc.getNumberOfPages();
+    let yA = y0; for (const c of cuadrosCaja) yA = cuadroPdf(c, true, yA === y0 ? y0 : yA + 2);
+    const paginaIzq = doc.getNumberOfPages();
+    doc.setPage(paginaEf);
+    const yB = cuadroPdf(cuadroPatrimonial, false, y0);
+    doc.setPage(Math.max(paginaIzq, doc.getNumberOfPages()));
+    y = (paginaIzq > paginaEf ? yA : Math.max(yA, yB)) + 3;
 
     barra('DATOS DE JUICIOS', '(Conf. Art. 10 inc h Ley Nº 941)');
     if (juicios.length) {

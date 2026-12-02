@@ -53,12 +53,15 @@ export function Liquidaciones() {
     if (!eliminar) return;
     const { count } = await supabase.from('pagos').select('id', { count: 'exact', head: true }).in('cupon_id', (await supabase.from('cupones').select('id').eq('liquidacion_id', eliminar.id)).data?.map((c) => c.id) || ['00000000-0000-0000-0000-000000000000']);
     if (count) { setMsg('No se puede eliminar: tiene cobranzas registradas. Reabrila y corregila, o eliminá primero los pagos.'); setEliminar(null); return; }
-    await supabase.from('gastos').update({ liquidacion_id: null }).eq('liquidacion_id', eliminar.id);
+    // Una liquidación importada desde PDF se borra con sus gastos (si quedaran pendientes, al reimportarla se duplicarían)
+    const importada = (eliminar.cerrada_por || '').includes('importación PDF');
+    if (importada) await supabase.from('gastos').delete().eq('liquidacion_id', eliminar.id);
+    else await supabase.from('gastos').update({ liquidacion_id: null }).eq('liquidacion_id', eliminar.id);
     await supabase.from('cupones').delete().eq('liquidacion_id', eliminar.id);
     await supabase.from('cola_envios').delete().eq('liquidacion_id', eliminar.id);
     const { error } = await supabase.from('liquidaciones').delete().eq('id', eliminar.id);
     if (error) { setMsg(error.message); return; }
-    setMsg(`Liquidación ${periodoLabel(eliminar.periodo)} eliminada. Sus gastos quedaron en Gastos pendientes.`);
+    setMsg(`Liquidación ${periodoLabel(eliminar.periodo)} eliminada. ${importada ? 'Como era importada, se borraron también sus gastos: ya podés volver a importarla.' : 'Sus gastos quedaron en Gastos pendientes.'}`);
     setEliminar(null); load();
   };
 
@@ -252,7 +255,7 @@ export function Liquidaciones() {
             <div className="flex justify-end gap-2 mt-5"><Button variant="secondary" onClick={() => setEditar(null)}>Cancelar</Button><Button onClick={guardarEdicion}>Guardar</Button></div>
           </Modal>
           <ConfirmDialog open={!!eliminar} title="Eliminar expensa" peligro confirmLabel="Eliminar"
-            message={`Se elimina la expensa de ${eliminar ? periodoLabel(eliminar.periodo) : ''}. Los gastos quedan asignados al edificio como pendientes (no se pierden) y se borran los cupones. ¿Continuar?`}
+            message={`Se elimina la expensa de ${eliminar ? periodoLabel(eliminar.periodo) : ''}. ${(eliminar?.cerrada_por || '').includes('importación PDF') ? 'Es una liquidación importada desde PDF: se borran también sus gastos y cupones, para poder importarla de nuevo.' : 'Los gastos quedan asignados al edificio como pendientes (no se pierden) y se borran los cupones.'} ¿Continuar?`}
             onCancel={() => setEliminar(null)} onConfirm={eliminarLiq} />
 
           <Card>
