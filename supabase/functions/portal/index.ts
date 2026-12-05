@@ -91,7 +91,7 @@ async function datosDe(sb: ReturnType<typeof createClient>, email: string) {
     if (us.length === 0) {
       // Empleado o proveedor sin unidad a su nombre: entra sólo a lo suyo
       if (!recibos.length && !proveedor) return { error: 'Tu mail ya no figura en ninguna unidad.' };
-      return { email, unidades: [], comunicados: [], dispositivos: 0, administracion: null, info: [], telefonos: [], trabajos: [], informados: [], amenities: [], ocupacion: [], reservas: [], infracciones: [], reuniones: [], recibos, proveedor };
+      return { email, unidades: [], comunicados: [], dispositivos: 0, administracion: null, info: [], telefonos: [], trabajos: [], mantenimientos: [], informados: [], amenities: [], ocupacion: [], reservas: [], infracciones: [], reuniones: [], recibos, proveedor };
     }
     const consorcioIds = [...new Set(us.map((u) => u.consorcio_id))];
     // Administraciones de esos consorcios: lo "general" (sin consorcio) se filtra por ellas, para no mezclar administradoras
@@ -183,10 +183,17 @@ async function datosDe(sb: ReturnType<typeof createClient>, email: string) {
     ]);
     const nombreCons = (id: string) => us.find((u) => u.consorcio_id === id)?.consorcios?.nombre || '';
     const ufDe = (id: string) => { const u = us.find((x) => x.id === id); return u ? `UF ${u.uf} · ${u.depto}` : ''; };
+    // Mantenimientos y controles del edificio (ascensores, matafuegos, obras en curso): los ven todos los vecinos del consorcio
+    const { data: mants } = await sb.from('mantenimientos').select('id, consorcio_id, descripcion, ultimo_mnt, vencimiento, recurrente, mantenimiento_tipos(nombre), proveedores(nombre)')
+      .in('consorcio_id', consorcioIds).order('vencimiento');
+    const mantenimientos = (mants || []).map((m) => ({
+      id: m.id, consorcio: nombreCons(m.consorcio_id), tipo: (m.mantenimiento_tipos as unknown as { nombre: string } | null)?.nombre || null, descripcion: m.descripcion,
+      proveedor: (m.proveedores as unknown as { nombre: string } | null)?.nombre || null, ultimo_mnt: m.ultimo_mnt, vencimiento: m.vencimiento, recurrente: m.recurrente,
+    }));
     // De las reservas ajenas sólo se informa que el turno está ocupado (sin datos de quién)
     const ocupacion = (resv || []).map((r) => ({ amenity_id: r.amenity_id, fecha: r.fecha, desde: r.desde }));
     const misReservas = (resv || []).filter((r) => uIds.includes(r.unidad_id)).map((r) => ({ ...r, unidad: ufDe(r.unidad_id) }));
-    return { email, unidades, comunicados: coms, dispositivos: (subs || []).length, administracion: adm, info: (info || []).map(conNombre), telefonos: (tels || []).map(conNombre), trabajos,
+    return { email, unidades, comunicados: coms, dispositivos: (subs || []).length, administracion: adm, info: (info || []).map(conNombre), telefonos: (tels || []).map(conNombre), trabajos, mantenimientos,
       informados: (informados || []).map((p) => ({ ...p, unidad: ufDe(p.unidad_id) })),
       amenities: (amen || []).map((a) => ({ ...a, consorcio: nombreCons(a.consorcio_id) })), ocupacion, reservas: misReservas,
       infracciones: (infr || []).map((i) => ({ ...i, unidad: ufDe(i.unidad_id) })),

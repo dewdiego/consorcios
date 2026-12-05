@@ -23,7 +23,7 @@ export function Mantenimientos() {
   const [modal, setModal] = useState(false);
   const [tiposModal, setTiposModal] = useState(false);
   const [nuevoTipo, setNuevoTipo] = useState({ nombre: '', periodicidad_dias: '30' });
-  const [form, setForm] = useState({ tipo_id: '', proveedor_id: '', descripcion: '', ultimo_mnt: '', vencimiento: '', recurrente: true, periodicidad_dias: '30' });
+  const [form, setForm] = useState({ tipo: '', proveedor_id: '', descripcion: '', ultimo_mnt: '', vencimiento: '', recurrente: true, periodicidad_dias: '30' });
   const [deleteTarget, setDeleteTarget] = useState<Mantenimiento | null>(null);
 
   const load = async () => {
@@ -43,13 +43,20 @@ export function Mantenimientos() {
 
   const crear = async () => {
     if (!consorcio || !form.vencimiento) return;
+    // El tipo se escribe libre: si no existe en la lista, se crea y queda disponible para la próxima vez
+    const nombreTipo = form.tipo.trim();
+    let tipo_id = tipos.find((t) => t.nombre.trim().toLowerCase() === nombreTipo.toLowerCase())?.id || null;
+    if (nombreTipo && !tipo_id) {
+      const { data: nuevo } = await supabase.from('mantenimiento_tipos').insert({ nombre: nombreTipo, periodicidad_dias: parseInt(form.periodicidad_dias) || 30 }).select('id').single();
+      tipo_id = (nuevo as { id: string } | null)?.id || null;
+    }
     await supabase.from('mantenimientos').insert({
-      consorcio_id: consorcio.id, tipo_id: form.tipo_id || null, proveedor_id: form.proveedor_id || null,
+      consorcio_id: consorcio.id, tipo_id, proveedor_id: form.proveedor_id || null,
       descripcion: form.descripcion || null, ultimo_mnt: form.ultimo_mnt || null, vencimiento: form.vencimiento,
       recurrente: form.recurrente, periodicidad_dias: parseInt(form.periodicidad_dias) || 30,
     });
     setModal(false);
-    setForm({ tipo_id: '', proveedor_id: '', descripcion: '', ultimo_mnt: '', vencimiento: '', recurrente: true, periodicidad_dias: '30' });
+    setForm({ tipo: '', proveedor_id: '', descripcion: '', ultimo_mnt: '', vencimiento: '', recurrente: true, periodicidad_dias: '30' });
     load();
   };
 
@@ -113,10 +120,14 @@ export function Mantenimientos() {
 
       <Modal open={modal} onClose={() => setModal(false)} title="Nuevo mantenimiento / control">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <Select label="Tipo" value={form.tipo_id} onChange={(v) => {
-            const t = tipos.find((x) => x.id === v);
-            setForm({ ...form, tipo_id: v, periodicidad_dias: t ? String(t.periodicidad_dias) : form.periodicidad_dias });
-          }} placeholder="— Elegir —" options={tipos.map((t) => ({ value: t.id, label: t.nombre }))} />
+          <div>
+            <label className="block text-sm font-medium text-slate-600 mb-1.5">Tipo</label>
+            <input list="tipos-mantenimiento" value={form.tipo} placeholder="Elegí de la lista o escribí uno nuevo"
+              onChange={(e) => { const v = e.target.value; const t = tipos.find((x) => x.nombre.trim().toLowerCase() === v.trim().toLowerCase()); setForm({ ...form, tipo: v, periodicidad_dias: t ? String(t.periodicidad_dias) : form.periodicidad_dias }); }}
+              className="w-full px-3.5 py-2.5 rounded-lg border border-slate-200 text-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 transition-all" />
+            <datalist id="tipos-mantenimiento">{tipos.map((t) => <option key={t.id} value={t.nombre} />)}</datalist>
+            <p className="text-xs text-slate-400 mt-1">Si no está en la lista, escribilo: queda guardado para la próxima vez.</p>
+          </div>
           <Select label="Proveedor" value={form.proveedor_id} onChange={(v) => setForm({ ...form, proveedor_id: v })} placeholder="— Sin asignar —"
             options={proveedores.map((p) => ({ value: p.id, label: p.nombre }))} />
           <div className="sm:col-span-2"><Input label="Descripción" value={form.descripcion} onChange={(v) => setForm({ ...form, descripcion: v })} /></div>

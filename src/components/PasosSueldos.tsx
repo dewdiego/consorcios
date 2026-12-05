@@ -3,6 +3,7 @@ import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Circle } from '
 import { supabase, type Consorcio, type Empleado, type SueldoLiquidacion } from '@/lib/supabase';
 import { Button, Input, Modal } from '@/components/ui';
 import { cuentaPredeterminada, fmtDate, fmtMoney, hoyISO, periodoLabel, periodoSiguiente, round2, type Params } from '@/lib/engine';
+import { conceptoPago, importesCargas, leerF931, type F931Leido } from '@/lib/cargasSociales';
 
 /*
   Guía del mes de sueldos: qué falta hacer, en orden, con los controles que evitan los errores típicos
@@ -16,12 +17,13 @@ type Props = {
 type Estado = 'hecho' | 'falta' | 'ojo';
 type PagoCargas = { clave: 'f931' | 'sindicato'; titulo: string; monto: number };
 
-const conceptoPago = (clave: PagoCargas['clave'], periodo: string) => `${clave === 'f931' ? 'Pago F.931' : 'Pago SUTERH y FATERYH'} ${periodoLabel(periodo)}`;
 
 export function PasosSueldos({ consorcio, periodo, empleados, liqs, params, escalaVieja, busy, onLiquidar, onPlanilla, onConfirmar, onPagar, onLsd, onIr, onMsg }: Props) {
   const [abierto, setAbierto] = useState(() => { try { return localStorage.getItem('pasos_sueldos_cerrado') !== '1'; } catch { return true; } });
   const [pagados, setPagados] = useState<Record<string, number>>({});
   const [pago, setPago] = useState<PagoCargas | null>(null);
+  const [arca, setArca] = useState<Record<keyof F931Leido, string> | null>(null);
+  const [leyendoPdf, setLeyendoPdf] = useState(false);
   const [monto, setMonto] = useState(''); const [fecha, setFecha] = useState(hoyISO()); const [guardando, setGuardando] = useState(false);
 
   const cargarPagos = async () => {
@@ -61,11 +63,9 @@ export function PasosSueldos({ consorcio, periodo, empleados, liqs, params, esca
   }
 
   // ---- Importes ----
-  const masa = round2(delMes.reduce((a, l) => a + Number(l.bruto), 0));
+  const cargas = importesCargas(delMes, params);
+  const { masa, f931, sindicato, fal } = cargas;
   const de = (pct: number) => round2(masa * pct / 100);
-  const f931 = round2(de(p('ap_jubilacion') + p('ap_ley19032') + p('ap_obra_social') + p('co_sipa') + p('co_ley19032') + p('co_obra_social') + p('co_art_pct')) + p('co_art_fijo') * delMes.length);
-  const sindicato = de(p('ap_sindicato') + p('ap_fateryh') + p('co_fateryh'));
-  const fal = de(p('co_fal'));
   const sig = periodoSiguiente(periodo);
   const dig = Number((consorcio.cuit || '').replace(/\D/g, '').slice(-1));
   const diaVto = consorcio.cuit ? (dig <= 3 ? 9 : dig <= 6 ? 10 : 11) : 9;
@@ -78,6 +78,23 @@ export function PasosSueldos({ consorcio, periodo, empleados, liqs, params, esca
   const pagadosTodos = confirmados && delMes.every((l) => l.estado === 'pagada');
   const pagado931 = pagados[conceptoPago('f931', periodo)] || 0;
   const pagadoSind = pagados[conceptoPago('sindicato', periodo)] || 0;
+
+  // ---- Comparación con el F.931 que emite ARCA ----
+  const filasArca: [keyof F931Leido, string, number][] = [
+    ['empleados', 'Empleados', cargas.empleados], ['masa', 'Remuneración total', masa], ['aportesSS', 'Aportes seguridad social', cargas.aportesSS], ['contribSS', 'Contribuciones seguridad social', cargas.contribSS],
+    ['aportesOS', 'Aportes obra social', cargas.aportesOS], ['contribOS', 'Contribuciones obra social', cargas.contribOS], ['art', 'ART (L.R.T.)', cargas.art], ['fal', 'FAL', fal],
+  ];
+  const vacio = () => Object.fromEntries(filasArca.map(([k]) => [k, ''])) as Record<keyof F931Leido, string>;
+  const leerPdfArca = async (file: File) => {
+    setLeyendoPdf(true);
+    try {
+      const { extraerTextoPdf } = await import('@/lib/pdfText');
+      const leido = leerF931(await extraerTextoPdf(file));
+      setArca(Object.fromEntries(filasArca.map(([k]) => [k, leido[k] === null ? '' : String(leido[k])])) as Record<keyof F931Leido, string>);
+    } catch { setArca(vacio()); onMsg('Error: no se pudo leer el PDF. Podés escribir los importes de ARCA a mano para compararlos.'); }
+    setLeyendoPdf(false);
+  };
+  const numArca = (k: keyof F931Leido) => { const v = (arca?.[k] || '').trim(); return v === '' ? null : parseFloat(v.replace(',', '.')); };
 
   const abrirPago = (x: PagoCargas) => { setPago(x); setMonto(String(x.monto)); setFecha(hoyISO()); };
   const registrarPago = async () => {
@@ -137,7 +154,7 @@ export function PasosSueldos({ consorcio, periodo, empleados, liqs, params, esca
         <p className="mt-1 text-slate-500">Si ARCA da otro total, no pagues a ciegas: suele ser un porcentaje desactualizado en Parámetros o una novedad sin cargar. El vencimiento depende de la terminación del CUIT; confirmalo en el calendario de ARCA.</p>
         {pagado931 > 0 && <p className="text-emerald-700">Pago registrado: {fmtMoney(pagado931)}.</p>}
       </>,
-      accion: hayRecibos && <>{confirmados && <Button size="sm" variant="secondary" onClick={onLsd}>Libro de Sueldos (TXT)</Button>}<Button size="sm" variant="secondary" onClick={() => onIr('aportes')}>Ver detalle</Button>
+      accion: hayRecibos && <>{confirmados && <Button size="sm" variant="secondary" onClick={onLsd}>Libro de Sueldos (TXT)</Button>}<label className={`inline-flex items-center px-3 py-1.5 rounded-lg text-sm font-medium border border-slate-200 text-slate-700 bg-white hover:bg-slate-50 cursor-pointer ${leyendoPdf ? 'opacity-60' : ''}`}>{leyendoPdf ? 'Leyendo…' : 'Comparar con el PDF de ARCA'}<input type="file" accept="application/pdf,.pdf" className="hidden" disabled={leyendoPdf} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) leerPdfArca(f); }} /></label><Button size="sm" variant="secondary" onClick={() => onIr('aportes')}>Ver detalle</Button>
         {!pagado931 && confirmados && <Button size="sm" onClick={() => abrirPago({ clave: 'f931', titulo: 'Pago del F.931', monto: f931 })}>Registrar pago del VEP</Button>}</>,
       dudas: [["¿El sistema presenta el F.931 por mí?", "No. Genera el archivo del Libro de Sueldos y los importes de control; la presentación y el VEP se hacen en ARCA con la clave fiscal del consorcio."], ["El total de ARCA no coincide con el de acá, ¿cuál vale?", "Vale el de ARCA. Antes de pagar buscá la diferencia: un porcentaje desactualizado en Parámetros, una novedad sin cargar o el FAL. Al registrar el pago podés escribir el importe real del VEP."], ["¿Tengo que cargar el VEP como gasto?", "No. El costo ya entró a la expensa al pagar los sueldos. \"Registrar pago del VEP\" sólo descuenta la plata de la cuenta."], ["Pagué fuera de término, ¿y los intereses?", "Esos sí se cargan aparte, como un gasto común del edificio, porque no forman parte del costo del sueldo."]],
     },
@@ -195,6 +212,30 @@ export function PasosSueldos({ consorcio, periodo, empleados, liqs, params, esca
           </li>
         ))}
       </ol>}
+      <Modal open={!!arca} onClose={() => setArca(null)} title={`F.931 de ${periodoLabel(periodo)}: sistema contra ARCA`} size="lg">
+        {arca && <>
+          <p className="text-sm text-slate-600 mb-3">La columna ARCA se completó con lo que se pudo leer del PDF. Revisala contra el formulario y corregí o completá lo que falte: lo que queda vacío no se compara.</p>
+          <table className="w-full text-sm"><thead><tr className="text-left text-xs text-slate-500"><th className="py-1">Concepto</th><th className="text-right">Sistema</th><th className="text-right">ARCA</th><th className="text-right">Diferencia</th></tr></thead><tbody>
+            {filasArca.map(([k, nombre, sis]) => {
+              const v = numArca(k); const dif = v === null || Number.isNaN(v) ? null : round2(v - sis); const esCant = k === 'empleados';
+              const mal = dif !== null && Math.abs(dif) > (esCant ? 0 : 1);
+              return <tr key={k} className={`border-t border-slate-100 ${mal ? 'bg-red-50' : ''}`}>
+                <td className="py-1.5">{nombre}</td><td className="text-right">{esCant ? sis : fmtMoney(sis)}</td>
+                <td className="text-right"><input type="number" step="0.01" value={arca[k]} onChange={(e) => setArca({ ...arca, [k]: e.target.value })} className="w-32 text-right text-sm border border-slate-200 rounded px-2 py-1" /></td>
+                <td className={`text-right font-medium ${mal ? 'text-red-600' : dif === null ? 'text-slate-300' : 'text-emerald-700'}`}>{dif === null ? '—' : mal ? (esCant ? dif : fmtMoney(dif)) : 'coincide'}</td>
+              </tr>;
+            })}
+          </tbody></table>
+          <ul className="list-disc ml-4 mt-3 text-xs text-slate-600 space-y-0.5">
+            <li><b>Difiere la remuneración total o la cantidad de empleados:</b> falta un recibo, sobra uno, o hay una novedad sin cargar. Corregí los recibos antes de pagar.</li>
+            <li><b>La remuneración coincide y difieren aportes o contribuciones:</b> hay un porcentaje desactualizado en Parámetros.</li>
+            <li><b>Difieren sólo las contribuciones de seguridad social, por un importe parecido al FAL:</b> es el FAL, que ARCA descuenta de las contribuciones.</li>
+            <li><b>Difiere sólo la ART:</b> revisá la alícuota y la cuota fija de tu contrato en Parámetros.</li>
+          </ul>
+          <p className="text-xs text-slate-500 mt-2">Ante una diferencia vale lo que dice ARCA; esto sirve para encontrar el motivo antes de pagar.</p>
+          <div className="flex justify-end mt-4"><Button variant="secondary" onClick={() => setArca(null)}>Cerrar</Button></div>
+        </>}
+      </Modal>
       <Modal open={!!pago} onClose={() => setPago(null)} title={pago?.titulo || ''}>
         <p className="text-sm text-slate-600 mb-3">Registra la salida de plata de la cuenta del consorcio. No crea un gasto: el costo de las cargas sociales ya entró a la expensa cuando pagaste los sueldos.</p>
         <div className="grid grid-cols-2 gap-3">

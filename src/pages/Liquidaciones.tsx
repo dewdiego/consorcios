@@ -118,9 +118,11 @@ export function Liquidaciones() {
       interes_mora_pct: consorcio.interes_mora_mensual_pct,
     }).select().single();
     if (error) { setMsg(error.message); setCreando(false); return; }
-    let copiados = 0;
+    let copiados = 0; let todos = false;
     if (copiar && ultima) {
-      const { data: rec } = await supabase.from('gastos').select('*').eq('liquidacion_id', ultima.id).eq('recurrente', true);
+      let { data: rec } = await supabase.from('gastos').select('*').eq('liquidacion_id', ultima.id).eq('recurrente', true);
+      // Si la última no tiene ninguno marcado como recurrente (por ejemplo, una importada desde PDF), se copian todos los ordinarios
+      if (!rec?.length) { ({ data: rec } = await supabase.from('gastos').select('*').eq('liquidacion_id', ultima.id).eq('extraordinario', false).neq('categoria', 'C').gt('monto', 0)); todos = true; }
       const filas = ((rec || []) as Gasto[]).map((g) => ({
         consorcio_id: consorcio.id, liquidacion_id: data.id, proveedor_id: g.proveedor_id, rubro_id: g.rubro_id, descripcion: g.descripcion,
         categoria: g.categoria, monto: g.monto, monto_a: g.monto_a, monto_b: g.monto_b, monto_c: g.monto_c, monto_d: g.monto_d,
@@ -131,7 +133,8 @@ export function Liquidaciones() {
     }
     setNuevaModal(false); setCreando(false);
     await load();
-    if (copiados) setMsg(`Liquidación ${periodoLabel(periodo)} creada con ${copiados} gastos recurrentes copiados. Revisá importes y cargá los comprobantes.`);
+    if (copiados) setMsg(todos ? `Liquidación ${periodoLabel(periodo)} creada con los ${copiados} gastos ordinarios de la anterior, porque ninguno estaba marcado como recurrente. Borrá los que no se repiten y revisá los importes.` : `Liquidación ${periodoLabel(periodo)} creada con ${copiados} gastos recurrentes copiados. Revisá importes y cargá los comprobantes.`);
+    else if (copiar && ultima) setMsg(`Liquidación ${periodoLabel(periodo)} creada vacía: la anterior no tiene gastos para copiar.`);
     setDetalleId(data.id);
   };
 

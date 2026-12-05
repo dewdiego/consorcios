@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Check, Download, FileUp, Link2, MoreHorizontal, Wand2 } from 'lucide-react';
-import { supabase, type Cuenta, type Movimiento, type Unidad } from '@/lib/supabase';
+import { supabase, type Cuenta, type Movimiento, type SueldoLiquidacion, type Unidad } from '@/lib/supabase';
 import { useApp } from '@/context/AppContext';
 import { Badge, Button, Card, EmptyState, Input, Modal, PageHeader, Select, Spinner, Textarea } from '@/components/ui';
-import { exportCSV, fmtDate, fmtMoney, hoyISO, registrarPago, round2, saldosPorUnidad } from '@/lib/engine';
+import { cargarParametros, exportCSV, fmtDate, fmtMoney, hoyISO, registrarPago, round2, saldosPorUnidad } from '@/lib/engine';
+import { detectarPagos, pagarSueldo, registrarPagoCargas, type Deteccion } from '@/lib/cargasSociales';
 import { identificar, parsearExtracto, patronDe, type LineaExtracto } from '@/lib/extracto';
 import { ufTxt } from '@/lib/avisos';
 
@@ -28,6 +29,7 @@ export function ConciliarExtracto() {
   const [importar, setImportar] = useState(false);
   const [texto, setTexto] = useState('');
   const [sugeridos, setSugeridos] = useState<Map<string, string>>(new Map());
+  const [detect, setDetect] = useState<Deteccion[]>([]);
   const [selL, setSelL] = useState<string[]>([]);
   const [selM, setSelM] = useState<string[]>([]);
   const [ocultar, setOcultar] = useState(true);
@@ -55,7 +57,7 @@ export function ConciliarExtracto() {
       setLineas((l.data as Linea[]) || []); setMovs((m.data as Movimiento[]) || []);
       setSaldos(Object.fromEntries([...s.entries()].map(([k, v]) => [k, v.saldo])));
     } else { setLineas([]); setMovs([]); }
-    setSelL([]); setSelM([]); setSugeridos(new Map()); setLoading(false);
+    setSelL([]); setSelM([]); setSugeridos(new Map()); setDetect([]); setLoading(false);
   };
   useEffect(() => { load(''); }, [consorcio?.id]);
 
@@ -84,7 +86,31 @@ export function ConciliarExtracto() {
     setImportar(false); setTexto('');
     return `${nuevas.length} movimiento(s) del banco importado(s)${previa.lineas.length - nuevas.length ? `, ${previa.lineas.length - nuevas.length} ya estaban` : ''}. Tocá "Identificar" para cruzarlos.`;
   });
-  const buscar = () => { const p = identificar(pendL, pendM); setSugeridos(p); setMsg(p.size ? `${p.size} coincidencia(s) por importe y fecha. Revisalas (en verde) y confirmá.` : 'No hay coincidencias exactas. Conciliá a mano o creá lo que falta desde los tres puntos.'); };
+  /** Pagos de sueldos, F.931 y sindicato que están en el banco y el sistema todavía no tiene registrados. */
+  const buscarSueldos = async (yaCruzadas: Set<string>) => {
+    const [{ data: ls }, { data: pagos }, params] = await Promise.all([
+      supabase.from('sueldo_liquidaciones').select('*, empleados(*)').eq('consorcio_id', consorcio!.id).neq('estado', 'preliquidada').order('periodo', { ascending: false }).limit(60),
+      supabase.from('movimientos').select('concepto').eq('consorcio_id', consorcio!.id).eq('origen', 'sueldo').is('origen_id', null),
+      cargarParametros(),
+    ]);
+    return detectarPagos(pendL.filter((l) => !yaCruzadas.has(l.id)), (ls as SueldoLiquidacion[]) || [], params, new Set(((pagos as { concepto: string }[]) || []).map((x) => x.concepto)));
+  };
+  const buscar = async () => {
+    const p = identificar(pendL, pendM); setSugeridos(p);
+    const d = await buscarSueldos(new Set(p.keys())).catch(() => [] as Deteccion[]); setDetect(d);
+    setMsg([p.size ? `${p.size} coincidencia(s) por importe y fecha. Revisalas (en verde) y confirmá.` : 'No hay coincidencias exactas con lo ya cargado.', d.length ? `Además se reconocieron ${d.length} pago(s) de sueldos o cargas sociales que el sistema todavía no tiene: están arriba, para registrarlos con un clic.` : (p.size ? '' : 'Conciliá a mano o creá lo que falta desde los tres puntos.')].filter(Boolean).join(' '));
+  };
+  const registrarDetectados = (ds: Deteccion[]) => { const resto = detect.filter((x) => !ds.includes(x)); return registrarLote(ds).then(() => setDetect(resto)); };
+  const registrarLote = (ds: Deteccion[]) => run(async () => {
+    for (const d of ds) {
+      const l = lineas.find((x) => x.id === d.lineaId); if (!l) continue;
+      const movId = d.tipo === 'sueldo'
+        ? await pagarSueldo(d.liq, { fecha: l.fecha, cuentaId, conciliado: true })
+        : await registrarPagoCargas({ consorcioId: consorcio!.id, cuentaId, clave: d.tipo, periodo: d.periodo, fecha: l.fecha, monto: Math.abs(l.monto), conciliado: true });
+      await marcar([l.id], [movId]);
+    }
+    return `${ds.length} pago(s) de sueldos o cargas registrado(s) y conciliado(s). En Sueldos, los pasos del mes ya figuran como hechos.`;
+  });
   const confirmarSugeridos = () => run(async () => { for (const [l, m] of sugeridos) await marcar([l], [m]); return `${sugeridos.size} movimiento(s) conciliado(s).`; });
   const conciliarSeleccion = () => run(async () => {
     if (!selL.length || !selM.length) return 'Elegí al menos un movimiento de cada lado.';
@@ -153,6 +179,20 @@ export function ConciliarExtracto() {
         <label className="flex items-center gap-2 text-sm text-slate-600 ml-auto"><input type="checkbox" checked={ocultar} onChange={(e) => setOcultar(e.target.checked)} /> Ocultar conciliados</label>
       </div>
       {msg && <p className="text-sm bg-blue-50 border border-blue-200 text-blue-800 rounded-lg px-3 py-2 mb-4">{msg}</p>}
+      {detect.length > 0 && <div className="mb-4 rounded-lg border border-teal-200 bg-teal-50/60 px-4 py-3">
+        <div className="flex flex-wrap items-center gap-2 mb-2"><p className="text-sm font-semibold text-teal-900">Sueldos y cargas sociales reconocidos en el banco</p>
+          {detect.length > 1 && <Button size="sm" onClick={() => registrarDetectados(detect)} disabled={busy}>Registrar los {detect.length}</Button>}</div>
+        <div className="divide-y divide-teal-100">
+          {detect.map((d) => { const l = lineas.find((x) => x.id === d.lineaId); return l ? (
+            <div key={d.lineaId} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5 text-sm">
+              <span className="font-medium text-slate-800">{d.titulo}</span>
+              <span className="text-slate-500">{fmtDate(l.fecha)} · {fmtMoney(l.monto)} · {l.descripcion || 'sin descripción'}</span>
+              <span className="text-xs text-slate-500 basis-full sm:basis-auto">{d.detalle}</span>
+              <span className="ml-auto flex gap-2"><Button size="sm" variant="secondary" onClick={() => registrarDetectados([d])} disabled={busy}>Registrar y conciliar</Button><Button size="sm" variant="ghost" onClick={() => setDetect(detect.filter((x) => x.lineaId !== d.lineaId))}>No es</Button></span>
+            </div>) : null; })}
+        </div>
+        <p className="text-xs text-slate-500 mt-2">Un sueldo se registra como pagado (gasto en la expensa y salida de la cuenta). El F.931 y el sindicato sólo sacan la plata de la cuenta: su costo ya entró con el sueldo.</p>
+      </div>}
       {loading ? <Spinner /> : !cuentas.length ? <Card><EmptyState icon={<FileUp size={28} />} title="Primero creá la cuenta bancaria" subtitle="En Contabilidad → Cuentas." /></Card> : !lineas.length ? (
         <Card><EmptyState icon={<FileUp size={28} />} title="Todavía no importaste ningún extracto" subtitle="Bajalo del home banking en Excel o CSV y cargalo con Importar extracto." /></Card>
       ) : (
