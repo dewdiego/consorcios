@@ -99,7 +99,6 @@ export function Tablero() {
       <PageHeader title="Tablero de control" subtitle="Estado global de la administración"
         action={<div className="w-40"><Input label="Período" type="month" value={periodo} onChange={setPeriodo} /></div>} />
       {alertas.length > 0 && <div className="mb-4 space-y-1">{alertas.map((a, i) => <div key={i} className={`text-sm rounded-lg px-4 py-2 ${a.vencida ? 'bg-red-50 text-red-700' : 'bg-amber-50 text-amber-800'}`}>⚠ {a.texto}</div>)}</div>}
-      {alertas.length > 0 && <div className="mb-4 space-y-1">{alertas.map((a, i) => <div key={i} className={`text-sm rounded-lg px-4 py-2 ${a.vencida ? 'bg-red-50 text-red-700' : 'bg-amber-50 text-amber-800'}`}>⚠ {a.texto}</div>)}</div>}</div>} />
 
       {loading ? <Spinner /> : (
         <>

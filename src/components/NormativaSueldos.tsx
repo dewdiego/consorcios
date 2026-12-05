@@ -126,7 +126,7 @@ export function AvisosNormativa({ norm, administracionId, escalas, usuario, supe
                 ? <Button size="sm" onClick={() => abrirAplicar(a)}>Aplicar escala</Button>
                 : <Button size="sm" onClick={onIrEscala}>Cargar la escala</Button>}
               {a.fuente_url && <a href={a.fuente_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-sm font-medium text-amber-900 underline px-2 py-1.5"><ExternalLink size={13} /> Ver la fuente</a>}
-              {superadmin && !a.escala && a.tipo === 'escala' && a.fuente_url && <Button size="sm" variant="secondary" onClick={() => leerValores(a)} disabled={!!leyendo}>{leyendo === a.id ? 'Leyendo…' : 'Leer valores de la fuente'}</Button>}
+              {!a.escala && a.tipo === 'escala' && a.fuente_url && <Button size="sm" variant="secondary" onClick={() => leerValores(a)} disabled={!!leyendo}>{leyendo === a.id ? 'Leyendo…' : 'Leer valores de la fuente'}</Button>}
               <Button size="sm" variant="ghost" onClick={() => marcar(a, 'visto')}>Ya lo vi</Button>
               {superadmin && <Button size="sm" variant="ghost" onClick={() => descartarParaTodas(a)}>Descartar para todas</Button>}
             </div>
