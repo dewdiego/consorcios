@@ -355,7 +355,8 @@ export type NovedadesSueldo = {
   adicionales?: number;     // adicionales remunerativos manuales
   no_remunerativo?: number;
   horas_50?: number; horas_100?: number;
-  sac?: boolean | number;   // true = calcular (50% de la mejor remuneración = la de este mes), número = monto fijo
+  sac?: boolean | number;   // true = calcular (50% de la mejor remuneración del semestre, proporcional si ingresó en el semestre), número = monto fijo
+  mejor_semestre?: number;  // mayor remuneración mensual (sin SAC) de los meses anteriores del mismo semestre; si falta se usa la de este mes
   dias_vacaciones?: number; // plus vacacional por esos días
   descuentos?: number;      // otros descuentos (adelantos, embargos)
   periodo?: string;         // YYYY-MM (para la antigüedad al cierre)
@@ -369,6 +370,18 @@ export type NovedadesSueldo = {
  *  contribuciones = remunerativo × Σ contribuciones + ART fijo + seguro de vida
  *  costo total  = remunerativo + no remunerativo + contribuciones
  */
+/** Semestre del SAC al que pertenece un período "YYYY-MM": primer y último período del semestre. */
+export const semestreDe = (periodo: string): [string, string] => { const [y, m] = periodo.split('-').map(Number); return m <= 6 ? [`${y}-01`, `${y}-06`] : [`${y}-07`, `${y}-12`]; };
+/** Parte del semestre trabajada (1 si ya estaba al empezar el semestre). */
+export function proporcionSac(fechaIngreso: string | null, periodo?: string): { factor: number; texto: string } {
+  if (!fechaIngreso || !periodo) return { factor: 1, texto: '' };
+  const [y, m] = periodo.split('-').map(Number);
+  const ini = Date.UTC(y, m <= 6 ? 0 : 6, 1), fin = Date.UTC(y, m <= 6 ? 6 : 12, 0), ing = new Date(`${fechaIngreso.slice(0, 10)}T00:00:00Z`).getTime();
+  if (!(ing > ini && ing <= fin)) return { factor: 1, texto: '' };
+  const dias = Math.round((fin - ing) / 86400000) + 1, total = Math.round((fin - ini) / 86400000) + 1;
+  return { factor: dias / total, texto: ` × ${dias}/${total} días trabajados` };
+}
+
 export function calcularSueldoCompleto(e: Empleado, p: Params, n: NovedadesSueldo = {}, basicoEscala?: number) {
   const hasta = n.periodo ? `${n.periodo}-28` : hoyISO();
   const basico = round2(n.basico ?? (e.usar_escala && basicoEscala ? basicoEscala : Number(e.sueldo_basico) || 0));
@@ -392,8 +405,11 @@ export function calcularSueldoCompleto(e: Empleado, p: Params, n: NovedadesSueld
   const diasVac = Number(n.dias_vacaciones || 0);
   const vacaciones = diasVac ? round2((baseMensual / 25 - baseMensual / 30) * diasVac) : 0;
   if (vacaciones) lineas.push({ concepto: 'Plus vacacional', tipo: 'rem', monto: vacaciones, detalle: `${diasVac} días` });
-  const sac = typeof n.sac === 'number' ? round2(n.sac) : n.sac ? round2(baseMensual / 2) : 0;
-  if (sac) lineas.push({ concepto: 'SAC (aguinaldo)', tipo: 'rem', monto: sac, detalle: typeof n.sac === 'number' ? undefined : '50% de la remuneración del mes' });
+  // SAC: 50% de la mejor remuneración mensual del semestre; si ingresó dentro del semestre, proporcional a los días trabajados
+  const mejorRem = Math.max(round2(baseMensual + vacaciones), round2(n.mejor_semestre || 0));
+  const propSac = proporcionSac(e.antiguedad_fecha, n.periodo);
+  const sac = typeof n.sac === 'number' ? round2(n.sac) : n.sac ? round2(mejorRem / 2 * propSac.factor) : 0;
+  if (sac) lineas.push({ concepto: 'SAC (aguinaldo)', tipo: 'rem', monto: sac, detalle: typeof n.sac === 'number' ? undefined : `50% de la mejor remuneración del semestre (${fmtMoney(mejorRem)})${propSac.texto}` });
   const bruto = round2(baseMensual + vacaciones + sac);
 
   const apClaves: [string, string][] = [['ap_jubilacion', 'Jubilación'], ['ap_ley19032', 'Ley 19.032'], ['ap_obra_social', 'Obra social'], ['ap_sindicato', 'Cuota sindical'], ['ap_fateryh', 'FATERYH']];

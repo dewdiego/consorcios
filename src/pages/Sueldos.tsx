@@ -2,12 +2,13 @@ import { useEffect, useState } from 'react';
 import { Calculator, CheckCheck, Download, FileText, Layers, ListChecks, Plus, Pencil, Printer, Receipt, Save, Send, Trash2, Users, WalletCards } from 'lucide-react';
 import { mailHtml } from '@/lib/avisos';
 import { LibroSueldos } from '@/components/LibroSueldos';
+import { PasosSueldos } from '@/components/PasosSueldos';
 import { PORTAL_URL } from '@/lib/config';
 import { supabase, type Administracion, type ConvenioEscala, type Empleado, type Parametro, type ReciboLinea, type Rubro, type SueldoLiquidacion } from '@/lib/supabase';
 import { useApp } from '@/context/AppContext';
 import { Badge, Button, Card, EmptyState, Input, Modal, PageHeader, Select, Spinner, Table, Td, Tabs, Textarea } from '@/components/ui';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
-import { aniosAntiguedad, calcularSueldoCompleto, cargarParametros, cuentaPredeterminada, diasVacaciones, exportCSV, fmtDate, fmtMoney, hoyISO, invalidarParametros, periodoActual, periodoLabel, round2, type NovedadesSueldo, type Params } from '@/lib/engine';
+import { aniosAntiguedad, calcularSueldoCompleto, cargarParametros, cuentaPredeterminada, diasVacaciones, exportCSV, fmtDate, fmtMoney, hoyISO, invalidarParametros, periodoActual, periodoLabel, round2, semestreDe, type NovedadesSueldo, type Params } from '@/lib/engine';
 import { escHtml, imprimirHtml } from '@/lib/imprimir';
 import { Ayuda } from '@/components/Ayuda';
 import { AvisosNormativa, EscalaRapida, FuentesNormativa, useNormativa } from '@/components/NormativaSueldos';
@@ -95,6 +96,9 @@ export function Sueldos() {
     escalas.filter((x) => x.categoria === e.categoria && x.vigencia_desde <= `${per}-28`).sort((a, b) => b.vigencia_desde.localeCompare(a.vigencia_desde))[0]?.basico;
 
   const esMesSac = (per: string) => ['06', '12'].includes(per.slice(5, 7));
+  /** Mayor remuneración mensual (sin SAC) de los meses anteriores del semestre: base del aguinaldo. */
+  const mejorDe = (lista: { empleado_id: string; periodo: string; bruto: number; sac: number }[], empleadoId: string, per: string) =>
+    lista.filter((l) => l.empleado_id === empleadoId && l.periodo >= semestreDe(per)[0] && l.periodo < per).reduce((m, l) => Math.max(m, round2(Number(l.bruto) - Number(l.sac))), 0);
 
   const preliquidar = () => run(async () => {
     if (!consorcio) return;
@@ -104,7 +108,7 @@ export function Sueldos() {
     for (const e of activos) {
       if (liqs.some((l) => l.empleado_id === e.id && l.periodo === periodo)) continue;
       if (e.usar_escala && !basicoEscala(e)) throw new Error(`${e.nombre}: no hay básico de escala para la categoría "${e.categoria}". Cargalo en la pestaña Escala.`);
-      const calc = calcularSueldoCompleto(e, params, { sac: esMesSac(periodo), periodo }, basicoEscala(e) ? Number(basicoEscala(e)) : undefined);
+      const calc = calcularSueldoCompleto(e, params, { sac: esMesSac(periodo), mejor_semestre: mejorDe(liqs, e.id, periodo), periodo }, basicoEscala(e) ? Number(basicoEscala(e)) : undefined);
       const { error } = await supabase.from('sueldo_liquidaciones').insert({ consorcio_id: consorcio.id, empleado_id: e.id, periodo, ...calc });
       if (error) throw new Error(error.message);
       n++;
@@ -116,11 +120,13 @@ export function Sueldos() {
   const liquidarTodos = () => run(async () => {
     const ids = consorcios.map((c) => c.id);
     if (ids.length === 0) return;
-    const [{ data: emps }, { data: hechas }, { data: escs }] = await Promise.all([
+    const [{ data: emps }, { data: hechas }, { data: escs }, { data: semestre }] = await Promise.all([
       supabase.from('empleados').select('*').in('consorcio_id', ids).eq('activo', true),
       supabase.from('sueldo_liquidaciones').select('empleado_id').eq('periodo', periodo).in('consorcio_id', ids),
       supabase.from('convenio_escalas').select('*'),
+      supabase.from('sueldo_liquidaciones').select('empleado_id, periodo, bruto, sac').in('consorcio_id', ids).gte('periodo', semestreDe(periodo)[0]).lt('periodo', periodo),
     ]);
+    const delSemestre = (semestre as { empleado_id: string; periodo: string; bruto: number; sac: number }[]) || [];
     const ya = new Set(((hechas as { empleado_id: string }[]) || []).map((x) => x.empleado_id));
     const todas = (escs as ConvenioEscala[]) || [];
     const admDe = new Map(consorcios.map((c) => [c.id, c.administracion_id]));
@@ -131,7 +137,7 @@ export function Sueldos() {
       const basico = todas.filter((x) => x.categoria === e.categoria && x.vigencia_desde <= `${periodo}-28` && (!x.administracion_id || x.administracion_id === admDe.get(e.consorcio_id)))
         .sort((a, b) => b.vigencia_desde.localeCompare(a.vigencia_desde))[0]?.basico;
       if (e.usar_escala && !basico) { sinEscala.push(`${e.nombre} (${nombreDe.get(e.consorcio_id)})`); continue; }
-      filas.push({ consorcio_id: e.consorcio_id, empleado_id: e.id, periodo, ...calcularSueldoCompleto(e, params, { sac: esMesSac(periodo), periodo }, basico ? Number(basico) : undefined) });
+      filas.push({ consorcio_id: e.consorcio_id, empleado_id: e.id, periodo, ...calcularSueldoCompleto(e, params, { sac: esMesSac(periodo), mejor_semestre: mejorDe(delSemestre, e.id, periodo), periodo }, basico ? Number(basico) : undefined) });
       edificios.add(e.consorcio_id);
     }
     if (filas.length) { const { error } = await supabase.from('sueldo_liquidaciones').insert(filas); if (error) throw new Error(error.message); }
@@ -156,7 +162,7 @@ export function Sueldos() {
       const calc = calcularSueldoCompleto(l.empleados, params, {
         basico: Number(l.basico) || undefined, adicionales: num(f.adicionales), no_remunerativo: num(f.no_remunerativo), horas_50: num(f.horas_50), horas_100: num(f.horas_100),
         // El SAC se conserva: recalculado si es junio/diciembre, o el monto que se había cargado a mano en otro mes
-        sac: Number(l.sac) > 0 ? (esMesSac(l.periodo) ? true : Number(l.sac)) : false,
+        sac: Number(l.sac) > 0 ? (esMesSac(l.periodo) ? true : Number(l.sac)) : false, mejor_semestre: mejorDe(liqs, l.empleado_id, l.periodo),
         dias_vacaciones: parseInt(f.dias_vacaciones) || 0, descuentos: num(f.descuentos), periodo: l.periodo,
       });
       const { error } = await supabase.from('sueldo_liquidaciones').update(calc).eq('id', l.id);
@@ -188,7 +194,7 @@ export function Sueldos() {
     const n: NovedadesSueldo = {
       basico: parseFloat(nov.basico) || undefined, adicionales: parseFloat(nov.adicionales) || 0, no_remunerativo: parseFloat(nov.no_remunerativo) || 0,
       horas_50: parseFloat(nov.horas_50) || 0, horas_100: parseFloat(nov.horas_100) || 0,
-      sac: nov.sac ? (parseFloat(nov.sac_monto) || true) : false, dias_vacaciones: parseInt(nov.dias_vacaciones) || 0,
+      sac: nov.sac ? (parseFloat(nov.sac_monto) || true) : false, mejor_semestre: mejorDe(liqs, novModal.empleado_id, novModal.periodo), dias_vacaciones: parseInt(nov.dias_vacaciones) || 0,
       descuentos: parseFloat(nov.descuentos) || 0, periodo: novModal.periodo,
     };
     const calc = calcularSueldoCompleto(novModal.empleados, params, n);
@@ -373,6 +379,8 @@ export function Sueldos() {
       {tab === 'escala' && <Ayuda id="sueldos_esc" titulo="Cuándo actualizar la escala">
         <p>El sistema vigila las publicaciones oficiales y avisa arriba de esta pantalla cuando sale una escala nueva. Cada vez que sale una paritaria del convenio de encargados (CCT 589/10, SUTERH), cargá el nuevo básico de cada categoría con la fecha desde la que rige: pegando la tabla, aplicando el porcentaje de aumento, o con el botón Aplicar del aviso si ya trae los valores. Los recibos de períodos anteriores siguen usando la escala vieja. Si preferís no usar escala, dejá el básico en cada empleado.</p>
       </Ayuda>}
+      {!loading && tab === 'liquidaciones' && <PasosSueldos consorcio={consorcio} periodo={periodo} empleados={empleados} liqs={liqs} params={params} escalaVieja={escalaVieja} busy={busy}
+        onLiquidar={preliquidar} onPlanilla={abrirPlanilla} onConfirmar={confirmarTodas} onPagar={() => { setFechaPago(hoyISO()); setPagarLote(true); }} onLsd={() => setLsd(true)} onIr={setTab} onMsg={setMsg} />}
       {loading ? <Spinner /> : tab === 'liquidaciones' ? (
         liqsPeriodo.length === 0 ? (
           <Card><EmptyState icon={<WalletCards size={28} />} title={`No hay liquidaciones para ${periodoLabel(periodo)}`} subtitle='"Liquidar el mes" genera el recibo de cada empleado activo con básico, antigüedad y adicionales. Después cargás horas extras o vacaciones en la planilla de novedades.' /></Card>
@@ -554,7 +562,7 @@ export function Sueldos() {
               <Input label="Otros descuentos ($)" type="number" step="0.01" value={nov.descuentos} onChange={(v) => setNov({ ...nov, descuentos: v })} placeholder="Adelantos, embargos" />
               <div className="flex flex-col gap-1 pt-5">
                 <label className="flex items-center gap-2 text-sm text-slate-600"><input type="checkbox" checked={nov.sac} onChange={(ev) => setNov({ ...nov, sac: ev.target.checked })} className="rounded" /> Liquidar SAC</label>
-                {nov.sac && <input type="number" step="0.01" placeholder="Monto (vacío = 50% del mes)" value={nov.sac_monto} onChange={(ev) => setNov({ ...nov, sac_monto: ev.target.value })} className="text-sm border border-slate-200 rounded px-2 py-1" />}
+                {nov.sac && <input type="number" step="0.01" placeholder="Monto (vacío = 50% del mejor mes del semestre)" value={nov.sac_monto} onChange={(ev) => setNov({ ...nov, sac_monto: ev.target.value })} className="text-sm border border-slate-200 rounded px-2 py-1" />}
               </div>
               <div className="col-span-full"><Textarea label="Observaciones (salen en el recibo)" value={nov.observaciones} onChange={(v) => setNov({ ...nov, observaciones: v })} rows={2} /></div>
             </div>

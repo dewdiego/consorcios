@@ -62,7 +62,27 @@ export function AvisosNormativa({ norm, administracionId, escalas, usuario, supe
   const [vigencia, setVigencia] = useState(primerDiaDelMes());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [verificado, setVerificado] = useState(false);
+  const [leyendo, setLeyendo] = useState('');
   const categorias = useMemo(() => [...new Set(escalas.map((x) => x.categoria))], [escalas]);
+  /** Básico vigente hoy de una categoría del sistema (el de vigencia más reciente). */
+  const basicoActual = (cat: string) => Number(escalas.filter((x) => x.categoria === cat).sort((a, b) => b.vigencia_desde.localeCompare(a.vigencia_desde))[0]?.basico) || 0;
+  const leidoSolo = (a: NormativaAviso | null) => !!a && a.origen === 'automatico' && !!a.escala;
+  const filasAplicar = (aplicar?.escala || []).map((f, i) => {
+    const cat = mapa[i] ?? f.categoria; const actual = cat === '__omitir' ? 0 : basicoActual(cat);
+    const variacion = actual ? (Number(f.basico) - actual) / actual * 100 : null;
+    return { f, i, cat, actual, variacion, rara: cat !== '__omitir' && variacion !== null && (variacion < 0 || variacion > 40) };
+  });
+  const hayRaras = filasAplicar.some((x) => x.rara);
+  const pideVerificar = hayRaras || leidoSolo(aplicar);
+  /** Superadmin: pedirle a la función que lea los valores de la publicación. */
+  const leerValores = async (a: NormativaAviso) => {
+    setLeyendo(a.id);
+    const { data, error: e } = await supabase.functions.invoke('vigilar-normativa', { body: { leer: a.id } });
+    setLeyendo('');
+    await norm.recargar();
+    onCambio(e ? `Error: no se pudo leer (${e.message}).` : (data as { ok?: boolean; motivo?: string })?.ok ? 'Valores leídos de la publicación. Comparalos con la fuente antes de aplicar.' : `Error: no se pudieron leer los valores: ${(data as { motivo?: string })?.motivo || 'motivo desconocido'}. Cargalos a mano en Escala convenio.`);
+  };
 
   const marcar = async (a: NormativaAviso, estado: 'aplicado' | 'visto') => {
     if (!administracionId) return;
@@ -72,7 +92,7 @@ export function AvisosNormativa({ norm, administracionId, escalas, usuario, supe
   const abrirAplicar = (a: NormativaAviso) => {
     // Cada categoría publicada se empareja sola con la tuya si se llaman igual (sin importar mayúsculas ni acentos)
     setMapa(Object.fromEntries((a.escala || []).map((f, i) => [i, categorias.find((c) => normalizar(c) === normalizar(f.categoria)) || f.categoria])));
-    setVigencia(a.vigencia_desde || primerDiaDelMes()); setError(''); setAplicar(a);
+    setVigencia(a.vigencia_desde || primerDiaDelMes()); setError(''); setVerificado(false); setAplicar(a);
   };
   const confirmarAplicar = async () => {
     if (!aplicar?.escala || !administracionId) return;
@@ -106,6 +126,7 @@ export function AvisosNormativa({ norm, administracionId, escalas, usuario, supe
                 ? <Button size="sm" onClick={() => abrirAplicar(a)}>Aplicar escala</Button>
                 : <Button size="sm" onClick={onIrEscala}>Cargar la escala</Button>}
               {a.fuente_url && <a href={a.fuente_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-sm font-medium text-amber-900 underline px-2 py-1.5"><ExternalLink size={13} /> Ver la fuente</a>}
+              {superadmin && !a.escala && a.tipo === 'escala' && a.fuente_url && <Button size="sm" variant="secondary" onClick={() => leerValores(a)} disabled={!!leyendo}>{leyendo === a.id ? 'Leyendo…' : 'Leer valores de la fuente'}</Button>}
               <Button size="sm" variant="ghost" onClick={() => marcar(a, 'visto')}>Ya lo vi</Button>
               {superadmin && <Button size="sm" variant="ghost" onClick={() => descartarParaTodas(a)}>Descartar para todas</Button>}
             </div>
@@ -116,10 +137,13 @@ export function AvisosNormativa({ norm, administracionId, escalas, usuario, supe
       <Modal open={!!aplicar} onClose={() => setAplicar(null)} title={`Aplicar: ${aplicar?.titulo || ''}`} size="lg">
         <p className="text-sm text-slate-600 mb-3">Se cargan estos básicos en tu escala. Revisá que cada categoría publicada quede asociada a la tuya; si no la usás, elegí "No aplicar".</p>
         <div className="w-48 mb-3"><Input label="Vigencia desde" type="date" value={vigencia} onChange={setVigencia} /></div>
-        <Table headers={['Categoría publicada', 'Básico', 'Categoría en tu sistema']}>
-          {(aplicar?.escala || []).map((f, i) => (
-            <tr key={i}>
+        {leidoSolo(aplicar) && <p className="text-sm rounded-lg bg-amber-50 text-amber-800 px-3 py-2 mb-3">Estos valores los leyó el sistema de la publicación. Antes de aplicar, comparalos con {aplicar?.fuente_url ? <a href={aplicar.fuente_url} target="_blank" rel="noreferrer" className="underline font-medium">la fuente</a> : 'la fuente'}: podés corregir la escala después en Escala convenio.</p>}
+        <Table headers={['Categoría publicada', 'Básico nuevo', 'Básico actual', 'Variación', 'Categoría en tu sistema']}>
+          {filasAplicar.map(({ f, i, actual, variacion, rara }) => (
+            <tr key={i} className={rara ? 'bg-red-50' : ''}>
               <Td>{f.categoria}</Td><Td className="font-semibold">{fmtMoney(Number(f.basico))}</Td>
+              <Td className="text-slate-500">{actual ? fmtMoney(actual) : '—'}</Td>
+              <Td className={rara ? 'text-red-600 font-semibold' : 'text-slate-500'}>{variacion === null ? 'nueva' : `${variacion > 0 ? '+' : ''}${variacion.toFixed(1)}%`}</Td>
               <Td>
                 <select value={mapa[i] ?? f.categoria} onChange={(e) => setMapa({ ...mapa, [i]: e.target.value })} className="w-full text-sm border border-slate-200 rounded-lg px-2 py-1.5 bg-white">
                   {!categorias.includes(f.categoria) && <option value={f.categoria}>{f.categoria} (nueva)</option>}
@@ -130,8 +154,10 @@ export function AvisosNormativa({ norm, administracionId, escalas, usuario, supe
             </tr>
           ))}
         </Table>
+        {hayRaras && <p className="text-sm text-red-600 mt-3">Hay categorías que bajan o suben más de 40% contra tu escala actual (en rojo). Suele ser un valor mal leído o una categoría mal asociada: revisalas una por una.</p>}
+        {pideVerificar && <label className="flex items-center gap-2 text-sm text-slate-700 mt-3"><input type="checkbox" checked={verificado} onChange={(e) => setVerificado(e.target.checked)} /> Comparé estos valores con la fuente y están bien.</label>}
         {error && <p className="text-sm text-red-600 mt-3">{error}</p>}
-        <div className="flex justify-end gap-2 mt-5"><Button variant="secondary" onClick={() => setAplicar(null)}>Cancelar</Button><Button onClick={confirmarAplicar} disabled={busy}>Aplicar a mi escala</Button></div>
+        <div className="flex justify-end gap-2 mt-5"><Button variant="secondary" onClick={() => setAplicar(null)}>Cancelar</Button><Button onClick={confirmarAplicar} disabled={busy || (pideVerificar && !verificado)}>Aplicar a mi escala</Button></div>
       </Modal>
     </div>
   );

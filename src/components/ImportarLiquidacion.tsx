@@ -248,7 +248,7 @@ export function ImportarLiquidacion({ open, onClose, consorcioId, onImportado }:
         categoria: g.categoria, monto: round2(g.monto),
         monto_a: g.categoria === 'A' ? round2(g.monto) : 0, monto_b: g.categoria === 'B' ? round2(g.monto) : 0,
         monto_c: g.categoria === 'C' ? round2(g.monto) : 0, monto_d: g.categoria === 'D' ? round2(g.monto) : 0,
-        fecha: ultimoDia, comprobante: g.comprobante || null, ...(g.tipo_comprobante ? { tipo_comprobante: g.tipo_comprobante } : {}), pagado: true, fecha_pago: ultimoDia, periodo_facturado: res.periodo,
+        fecha: ultimoDia, comprobante: g.comprobante || null, tipo_comprobante: g.tipo_comprobante || 'Otro', pagado: true, fecha_pago: ultimoDia, periodo_facturado: res.periodo,
       })));
       if (gErr) throw new Error(`Gastos: ${gErr.message}`);
       log.push(`${res.gastos.length} gastos por ${fmtMoney(totalGastos)}`);
