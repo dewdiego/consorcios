@@ -6,7 +6,7 @@ import { PasosSueldos } from '@/components/PasosSueldos';
 import { PORTAL_URL } from '@/lib/config';
 import { supabase, type Administracion, type ConvenioEscala, type Empleado, type Parametro, type ReciboLinea, type Rubro, type SueldoLiquidacion } from '@/lib/supabase';
 import { useApp } from '@/context/AppContext';
-import { Badge, Button, Card, EmptyState, Input, Modal, PageHeader, Select, Spinner, Table, Td, Tabs, Textarea } from '@/components/ui';
+import { Ayudita, Badge, Button, Card, EmptyState, Input, Modal, PageHeader, Select, Spinner, Table, Td, Tabs, Textarea } from '@/components/ui';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { aniosAntiguedad, calcularSueldoCompleto, cargarParametros, cuentaPredeterminada, diasVacaciones, exportCSV, fmtDate, fmtMoney, hoyISO, invalidarParametros, periodoActual, periodoLabel, round2, semestreDe, type NovedadesSueldo, type Params } from '@/lib/engine';
 import { escHtml, imprimirHtml } from '@/lib/imprimir';
@@ -526,21 +526,25 @@ export function Sueldos() {
       {lsd && <LibroSueldos consorcio={consorcio} periodo={periodo} liqs={liqsPeriodo} onClose={() => setLsd(false)} onSaved={load} />}
       <Modal open={empModal} onClose={() => setEmpModal(false)} title={editingEmp ? 'Editar empleado' : 'Nuevo empleado'} size="lg">
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
-          <div className="col-span-2"><Input label="Nombre y apellido" value={empForm.nombre} onChange={(v) => setEmpForm({ ...empForm, nombre: v })} required /></div>
-          <Input label="CUIL" value={empForm.cuil} onChange={(v) => setEmpForm({ ...empForm, cuil: v })} />
-          <Select label="Cargo" value={empForm.cargo} onChange={(v) => setEmpForm({ ...empForm, cargo: v })} options={cargos.map((c) => ({ value: c, label: c.replace('_', ' ') }))} />
-          {categorias.length ? <Select label="Categoría convenio" value={empForm.categoria} onChange={(v) => setEmpForm({ ...empForm, categoria: v, usar_escala: !!v })} placeholder="— Sin categoría —" options={categorias.map((c) => ({ value: c, label: c }))} />
-            : <Input label="Categoría convenio" value={empForm.categoria} onChange={(v) => setEmpForm({ ...empForm, categoria: v })} placeholder="Encargado permanente c/viv." />}
-          <Select label="Jornada" value={empForm.jornada} onChange={(v) => setEmpForm({ ...empForm, jornada: v })} options={[{ value: 'completa', label: 'Completa' }, { value: 'media', label: 'Media jornada' }, { value: 'por_hora', label: 'Por hora' }]} />
-          <Input label={empForm.usar_escala ? 'Básico (lo toma de la escala)' : 'Sueldo básico'} type="number" step="0.01" value={empForm.sueldo_basico} onChange={(v) => setEmpForm({ ...empForm, sueldo_basico: v })} />
-          <Input label="Fecha de ingreso" type="date" value={empForm.antiguedad_fecha} onChange={(v) => setEmpForm({ ...empForm, antiguedad_fecha: v })} />
-          <Input label="Fecha de egreso" type="date" value={empForm.fecha_egreso} onChange={(v) => setEmpForm({ ...empForm, fecha_egreso: v, activo: v ? false : empForm.activo })} />
-          <Input label="Obra social" value={empForm.obra_social} onChange={(v) => setEmpForm({ ...empForm, obra_social: v })} placeholder="OSPERYH" />
-          <div className="col-span-2"><Input label="CBU para el pago" value={empForm.cbu} onChange={(v) => setEmpForm({ ...empForm, cbu: v })} /></div>
-          <div className="col-span-2"><Input label="Mail (recibe el recibo y lo ve desde el portal)" type="email" value={empForm.email} onChange={(v) => setEmpForm({ ...empForm, email: v })} /></div>
+          <div className="col-span-2"><Input label="Nombre y apellido" ayuda={"Como figura en el alta de ARCA y en el recibo."} value={empForm.nombre} onChange={(v) => setEmpForm({ ...empForm, nombre: v })} required /></div>
+          <Input label="CUIL" ayuda={"Los 11 números del CUIL. Sin CUIL no se puede armar el Libro de Sueldos ni el F.931."} value={empForm.cuil} onChange={(v) => setEmpForm({ ...empForm, cuil: v })} />
+          <Select label="Cargo" ayuda={"Tarea que cumple. Es informativo: el sueldo sale de la categoría del convenio."} value={empForm.cargo} onChange={(v) => setEmpForm({ ...empForm, cargo: v })} options={cargos.map((c) => ({ value: c, label: c.replace('_', ' ') }))} />
+          {categorias.length ? <Select label="Categoría convenio" ayuda={"Cargo y categoría del edificio según la escala del convenio. Al elegirla, el básico se toma solo de la escala y se actualiza con cada escala nueva."} value={empForm.categoria} onChange={(v) => setEmpForm({ ...empForm, categoria: v, usar_escala: !!v })} placeholder="— Sin categoría —" options={categorias.map((c) => ({ value: c, label: c }))} />
+            : <Input label="Categoría convenio" ayuda={"Cargo y categoría del edificio, igual que en la escala del convenio. Cuando cargues la escala vas a poder elegirla de una lista."} value={empForm.categoria} onChange={(v) => setEmpForm({ ...empForm, categoria: v })} placeholder="Encargado permanente c/viv." />}
+          <Select label="Jornada" ayuda={"Completa, media o por hora. Sale en el recibo; el importe lo define el básico."} value={empForm.jornada} onChange={(v) => setEmpForm({ ...empForm, jornada: v })} options={[{ value: 'completa', label: 'Completa' }, { value: 'media', label: 'Media jornada' }, { value: 'por_hora', label: 'Por hora' }]} />
+          <Input label={empForm.usar_escala ? 'Básico (lo toma de la escala)' : 'Sueldo básico'} ayuda={"Básico mensual sin antigüedad ni adicionales. Si está tildado \"Usar básico de escala\", este número no se usa: manda la escala."} type="number" step="0.01" value={empForm.sueldo_basico} onChange={(v) => setEmpForm({ ...empForm, sueldo_basico: v })} />
+          <Input label="Fecha de ingreso" ayuda={"La del alta en ARCA. Define la antigüedad, los días de vacaciones y el aguinaldo proporcional."} type="date" value={empForm.antiguedad_fecha} onChange={(v) => setEmpForm({ ...empForm, antiguedad_fecha: v })} />
+          <Input label="Fecha de egreso" ayuda={"Sólo si dejó de trabajar. Al cargarla queda inactivo y no se liquida más; conserva sus recibos."} type="date" value={empForm.fecha_egreso} onChange={(v) => setEmpForm({ ...empForm, fecha_egreso: v, activo: v ? false : empForm.activo })} />
+          <Input label="Obra social" ayuda={"Nombre de la obra social. Sale en el recibo."} value={empForm.obra_social} onChange={(v) => setEmpForm({ ...empForm, obra_social: v })} placeholder="OSPERYH" />
+          <div className="col-span-2"><Input label="CBU para el pago" ayuda={"Cuenta donde se le transfiere el sueldo. Es un dato de consulta: el sistema no hace la transferencia."} value={empForm.cbu} onChange={(v) => setEmpForm({ ...empForm, cbu: v })} /></div>
+          <div className="col-span-2"><Input label="Mail (recibe el recibo y lo ve desde el portal)" ayuda={"Con este mail recibe el recibo y entra al portal a ver todos sus recibos. Opcional."} type="email" value={empForm.email} onChange={(v) => setEmpForm({ ...empForm, email: v })} /></div>
           <div className="col-span-full grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-slate-100">
-            {([['usar_escala', 'Usar básico de escala'], ['adic_titulo', 'Adicional título'], ['adic_vidrios', 'Limpieza de vidrios'], ['adic_residuos', 'Retiro de residuos'], ['adic_jardin', 'Jardín'], ['vive_en_edificio', 'Vive en el edificio'], ['activo', 'Activo']] as [keyof typeof empVacio, string][]).map(([k, l]) => (
-              <label key={k} className="flex items-center gap-2 text-sm text-slate-600"><input type="checkbox" checked={!!empForm[k]} onChange={(e) => setEmpForm({ ...empForm, [k]: e.target.checked })} className="rounded" /> {l}</label>
+            {([['usar_escala', 'Usar básico de escala', 'Toma el básico de la escala del convenio según la categoría, y lo actualiza solo con cada escala nueva.'],
+              ['adic_titulo', 'Adicional título', 'Suma cada mes el adicional por título cargado en Parámetros.'], ['adic_vidrios', 'Limpieza de vidrios', 'Suma cada mes el adicional por limpieza de vidrios cargado en Parámetros.'],
+              ['adic_residuos', 'Retiro de residuos', 'Suma cada mes el adicional por retiro de residuos cargado en Parámetros.'], ['adic_jardin', 'Jardín', 'Suma cada mes el adicional por jardín cargado en Parámetros.'],
+              ['vive_en_edificio', 'Vive en el edificio', 'Tildalo si tiene vivienda en el edificio. Si no la tiene, se le suma el valor vivienda cargado en Parámetros.'],
+              ['activo', 'Activo', 'Sólo los activos se liquidan al tocar "Liquidar el mes".']] as [keyof typeof empVacio, string, string][]).map(([k, l, ay]) => (
+              <label key={k} className="flex items-center gap-2 text-sm text-slate-600"><input type="checkbox" checked={!!empForm[k]} onChange={(e) => setEmpForm({ ...empForm, [k]: e.target.checked })} className="rounded" /> <span>{l}<Ayudita texto={ay} /></span></label>
             ))}
           </div>
         </div>
@@ -553,18 +557,18 @@ export function Sueldos() {
           const anios = aniosAntiguedad(e.antiguedad_fecha, `${novModal.periodo}-28`);
           return <>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-              <Input label="Básico del mes" type="number" step="0.01" value={nov.basico} onChange={(v) => setNov({ ...nov, basico: v })} />
-              <Input label="Adicionales rem. ($)" type="number" step="0.01" value={nov.adicionales} onChange={(v) => setNov({ ...nov, adicionales: v })} />
-              <Input label="Horas extras 50%" type="number" step="0.5" value={nov.horas_50} onChange={(v) => setNov({ ...nov, horas_50: v })} />
-              <Input label="Horas extras 100%" type="number" step="0.5" value={nov.horas_100} onChange={(v) => setNov({ ...nov, horas_100: v })} />
-              <Input label={`Días de vacaciones (le corresponden ${diasVacaciones(anios)})`} type="number" value={nov.dias_vacaciones} onChange={(v) => setNov({ ...nov, dias_vacaciones: v })} />
-              <Input label="No remunerativo ($)" type="number" step="0.01" value={nov.no_remunerativo} onChange={(v) => setNov({ ...nov, no_remunerativo: v })} />
-              <Input label="Otros descuentos ($)" type="number" step="0.01" value={nov.descuentos} onChange={(v) => setNov({ ...nov, descuentos: v })} placeholder="Adelantos, embargos" />
+              <Input label="Básico del mes" ayuda={"Básico usado en este recibo. Cambialo sólo si este mes fue distinto (por ejemplo, trabajó parte del mes)."} type="number" step="0.01" value={nov.basico} onChange={(v) => setNov({ ...nov, basico: v })} />
+              <Input label="Adicionales rem. ($)" ayuda={"Importes remunerativos extra de este mes, en pesos (suplencias, plus acordado). Pagan aportes y cuentan para el aguinaldo."} type="number" step="0.01" value={nov.adicionales} onChange={(v) => setNov({ ...nov, adicionales: v })} />
+              <Input label="Horas extras 50%" ayuda={"Cantidad de horas, no pesos. Son las extras de días hábiles; el sistema las valoriza."} type="number" step="0.5" value={nov.horas_50} onChange={(v) => setNov({ ...nov, horas_50: v })} />
+              <Input label="Horas extras 100%" ayuda={"Cantidad de horas, no pesos. Son las de sábados después de las 13, domingos y feriados."} type="number" step="0.5" value={nov.horas_100} onChange={(v) => setNov({ ...nov, horas_100: v })} />
+              <Input label={`Días de vacaciones (le corresponden ${diasVacaciones(anios)})`} ayuda={"Días de vacaciones tomados en este mes. Suma el plus vacacional; dejalo vacío si no se tomó vacaciones."} type="number" value={nov.dias_vacaciones} onChange={(v) => setNov({ ...nov, dias_vacaciones: v })} />
+              <Input label="No remunerativo ($)" ayuda={"Sumas que no pagan aportes, en pesos. Se suman al neto. Si no sabés si un concepto es remunerativo, consultalo antes de cargarlo acá."} type="number" step="0.01" value={nov.no_remunerativo} onChange={(v) => setNov({ ...nov, no_remunerativo: v })} />
+              <Input label="Otros descuentos ($)" ayuda={"Adelantos de sueldo, embargos u otros descuentos, en pesos. Se restan del neto."} type="number" step="0.01" value={nov.descuentos} onChange={(v) => setNov({ ...nov, descuentos: v })} placeholder="Adelantos, embargos" />
               <div className="flex flex-col gap-1 pt-5">
-                <label className="flex items-center gap-2 text-sm text-slate-600"><input type="checkbox" checked={nov.sac} onChange={(ev) => setNov({ ...nov, sac: ev.target.checked })} className="rounded" /> Liquidar SAC</label>
+                <label className="flex items-center gap-2 text-sm text-slate-600"><input type="checkbox" checked={nov.sac} onChange={(ev) => setNov({ ...nov, sac: ev.target.checked })} className="rounded" /> <span>Liquidar SAC<Ayudita texto="Aguinaldo. En junio y diciembre viene tildado. El importe se calcula solo; escribí un monto únicamente si tenés que corregirlo a mano." /></span></label>
                 {nov.sac && <input type="number" step="0.01" placeholder="Monto (vacío = 50% del mejor mes del semestre)" value={nov.sac_monto} onChange={(ev) => setNov({ ...nov, sac_monto: ev.target.value })} className="text-sm border border-slate-200 rounded px-2 py-1" />}
               </div>
-              <div className="col-span-full"><Textarea label="Observaciones (salen en el recibo)" value={nov.observaciones} onChange={(v) => setNov({ ...nov, observaciones: v })} rows={2} /></div>
+              <div className="col-span-full"><Textarea label="Observaciones (salen en el recibo)" ayuda={"Texto libre que se imprime al pie del recibo, por ejemplo el motivo de un descuento."} value={nov.observaciones} onChange={(v) => setNov({ ...nov, observaciones: v })} rows={2} /></div>
             </div>
             <p className="text-xs text-slate-400 mt-3">Valor hora = (básico + antigüedad) / {params.cv_horas_mes || 200}. SAC: 50% de la mejor remuneración del semestre; si fue otro mes, cargá el monto a mano. Plus vacacional = (remuneración/25 − remuneración/30) × días.</p>
             <div className="flex justify-end gap-2 mt-5"><Button variant="secondary" onClick={() => setNovModal(null)}>Cancelar</Button><Button onClick={aplicarNovedades} disabled={busy}>Recalcular recibo</Button></div>
@@ -574,13 +578,13 @@ export function Sueldos() {
 
       <Modal open={!!pagarTarget} onClose={() => setPagarTarget(null)} title={`Pagar sueldo · ${pagarTarget?.empleados?.nombre}`} size="sm">
         <p className="text-sm text-slate-600 mb-3">Sale de caja el neto <b>{fmtMoney(Number(pagarTarget?.neto || 0))}</b> y entra a las expensas un gasto por el costo total <b>{fmtMoney(Number(pagarTarget?.costo_total || 0))}</b> (bruto + cargas + no remunerativo).</p>
-        <Input label="Fecha de pago" type="date" value={fechaPago} onChange={setFechaPago} />
+        <Input label="Fecha de pago" type="date" value={fechaPago} onChange={setFechaPago} ayuda="El día en que la plata salió de la cuenta. Con esa fecha se registran la salida de caja y el gasto." />
         <div className="flex justify-end gap-2 mt-5"><Button variant="secondary" onClick={() => setPagarTarget(null)}>Cancelar</Button><Button onClick={pagar} disabled={busy}>Confirmar pago</Button></div>
       </Modal>
 
       <Modal open={pagarLote} onClose={() => setPagarLote(false)} title={`Pagar ${porPagar.length} sueldos · ${periodoLabel(periodo)}`} size="sm">
         <p className="text-sm text-slate-600 mb-3">Sale de caja el neto de todos, <b>{fmtMoney(round2(porPagar.reduce((a, l) => a + Number(l.neto), 0)))}</b>, y entra a las expensas un gasto por cada empleado con su costo total, <b>{fmtMoney(round2(porPagar.reduce((a, l) => a + Number(l.costo_total), 0)))}</b> en conjunto.</p>
-        <Input label="Fecha de pago" type="date" value={fechaPago} onChange={setFechaPago} />
+        <Input label="Fecha de pago" type="date" value={fechaPago} onChange={setFechaPago} ayuda="El día en que la plata salió de la cuenta. Con esa fecha se registran la salida de caja y el gasto." />
         <div className="flex justify-end gap-2 mt-5"><Button variant="secondary" onClick={() => setPagarLote(false)}>Cancelar</Button><Button onClick={pagarTodas} disabled={busy}>Confirmar pagos</Button></div>
       </Modal>
 

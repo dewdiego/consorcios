@@ -1,5 +1,5 @@
-import { type ReactNode, useEffect } from 'react';
-import { X } from 'lucide-react';
+import { type ReactNode, useEffect, useState } from 'react';
+import { CircleHelp, X } from 'lucide-react';
 
 type ButtonProps = {
   children: ReactNode;
@@ -95,8 +95,24 @@ export function Modal({ open, onClose, title, children, size = 'md' }: ModalProp
   );
 }
 
+/** Signo de ayuda al lado de un campo: muestra la explicación al pasar el mouse y, en el celular, al tocarlo. */
+export function Ayudita({ texto }: { texto: string }) {
+  // Posición fija calculada desde el signo, para que el cartel no quede cortado por el borde de una ventana o de la pantalla
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const abrir = (el: HTMLElement) => { const r = el.getBoundingClientRect(); setPos({ left: Math.max(8, Math.min(r.left - 112, window.innerWidth - 248)), top: r.bottom + 6 }); };
+  return (
+    <span className="inline-block align-middle ml-1" onMouseEnter={(e) => abrir(e.currentTarget)} onMouseLeave={() => setPos(null)}>
+      <button type="button" aria-label="Ayuda sobre este campo" onClick={(e) => { e.preventDefault(); e.stopPropagation(); if (pos) setPos(null); else abrir(e.currentTarget); }} onBlur={() => setPos(null)} className="text-slate-400 hover:text-teal-600 focus:outline-none focus:text-teal-600 align-middle">
+        <CircleHelp size={14} />
+      </button>
+      {pos && <span role="tooltip" style={{ position: 'fixed', left: pos.left, top: pos.top, width: 240, zIndex: 1000 }} className="rounded-lg bg-slate-800 text-white text-xs font-normal leading-snug px-3 py-2 shadow-lg whitespace-normal text-left">{texto}</span>}
+    </span>
+  );
+}
+
 type InputProps = {
   label?: string;
+  ayuda?: string;
   type?: string;
   value: string | number;
   onChange: (v: string) => void;
@@ -105,10 +121,10 @@ type InputProps = {
   step?: string;
 };
 
-export function Input({ label, type = 'text', value, onChange, placeholder, required, step }: InputProps) {
+export function Input({ label, type = 'text', value, onChange, placeholder, required, step, ayuda }: InputProps) {
   return (
     <div>
-      {label && <label className="block text-sm font-medium text-slate-600 mb-1.5">{label}{required && <span className="text-red-500 ml-0.5">*</span>}</label>}
+      {label && <label className="block text-sm font-medium text-slate-600 mb-1.5">{label}{required && <span className="text-red-500 ml-0.5">*</span>}{ayuda && <Ayudita texto={ayuda} />}</label>}
       <input
         type={type}
         value={value}
@@ -129,12 +145,13 @@ type TextareaProps = {
   placeholder?: string;
   required?: boolean;
   rows?: number;
+  ayuda?: string;
 };
 
-export function Textarea({ label, value, onChange, placeholder, required, rows = 3 }: TextareaProps) {
+export function Textarea({ label, value, onChange, placeholder, required, rows = 3, ayuda }: TextareaProps) {
   return (
     <div>
-      {label && <label className="block text-sm font-medium text-slate-600 mb-1.5">{label}{required && <span className="text-red-500 ml-0.5">*</span>}</label>}
+      {label && <label className="block text-sm font-medium text-slate-600 mb-1.5">{label}{required && <span className="text-red-500 ml-0.5">*</span>}{ayuda && <Ayudita texto={ayuda} />}</label>}
       <textarea
         value={value}
         onChange={(e) => onChange(e.target.value)}
@@ -154,12 +171,13 @@ type SelectProps = {
   options: { value: string; label: string }[];
   required?: boolean;
   placeholder?: string;
+  ayuda?: string;
 };
 
-export function Select({ label, value, onChange, options, required, placeholder }: SelectProps) {
+export function Select({ label, value, onChange, options, required, placeholder, ayuda }: SelectProps) {
   return (
     <div>
-      {label && <label className="block text-sm font-medium text-slate-600 mb-1.5">{label}{required && <span className="text-red-500 ml-0.5">*</span>}</label>}
+      {label && <label className="block text-sm font-medium text-slate-600 mb-1.5">{label}{required && <span className="text-red-500 ml-0.5">*</span>}{ayuda && <Ayudita texto={ayuda} />}</label>}
       <select
         value={value}
         onChange={(e) => onChange(e.target.value)}

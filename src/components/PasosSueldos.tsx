@@ -198,8 +198,8 @@ export function PasosSueldos({ consorcio, periodo, empleados, liqs, params, esca
       <Modal open={!!pago} onClose={() => setPago(null)} title={pago?.titulo || ''}>
         <p className="text-sm text-slate-600 mb-3">Registra la salida de plata de la cuenta del consorcio. No crea un gasto: el costo de las cargas sociales ya entró a la expensa cuando pagaste los sueldos.</p>
         <div className="grid grid-cols-2 gap-3">
-          <Input label="Importe pagado" type="number" value={monto} onChange={setMonto} />
-          <Input label="Fecha de pago" type="date" value={fecha} onChange={setFecha} />
+          <Input label="Importe pagado" type="number" value={monto} onChange={setMonto} ayuda="Lo que realmente pagaste según el VEP o la boleta. Viene cargado el importe calculado; corregilo si el comprobante dice otra cosa." />
+          <Input label="Fecha de pago" type="date" value={fecha} onChange={setFecha} ayuda="El día en que la plata salió de la cuenta del consorcio." />
         </div>
         <div className="flex justify-end gap-2 mt-5"><Button variant="secondary" onClick={() => setPago(null)}>Cancelar</Button><Button onClick={registrarPago} disabled={guardando}>Registrar</Button></div>
       </Modal>
