@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, Plus, Settings2, Trash2, Wrench } from 'lucide-react';
+import { Camera, CheckCircle2, Plus, Settings2, Trash2, Wrench } from 'lucide-react';
 import { supabase, type Mantenimiento, type MantenimientoTipo, type Proveedor } from '@/lib/supabase';
 import { useApp } from '@/context/AppContext';
 import { Badge, Button, Card, EmptyState, Input, Modal, PageHeader, Select, Spinner, Table, Td } from '@/components/ui';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { Fotos } from '@/components/Fotos';
 import { fmtDate, hoyISO, notificar } from '@/lib/engine';
 
 export function estadoMnt(vencimiento: string): { label: string; color: 'green' | 'amber' | 'red' } {
@@ -25,6 +26,7 @@ export function Mantenimientos() {
   const [nuevoTipo, setNuevoTipo] = useState({ nombre: '', periodicidad_dias: '30' });
   const [form, setForm] = useState({ tipo: '', proveedor_id: '', descripcion: '', ultimo_mnt: '', vencimiento: '', recurrente: true, periodicidad_dias: '30' });
   const [deleteTarget, setDeleteTarget] = useState<Mantenimiento | null>(null);
+  const [fotosDe, setFotosDe] = useState<(Mantenimiento & { fotos?: string[] | null }) | null>(null);
 
   const load = async () => {
     if (!consorcio) return;
@@ -108,6 +110,7 @@ export function Mantenimientos() {
                   <Td>
                     <div className="flex gap-1">
                       <Button size="sm" variant="secondary" onClick={() => registrarRealizado(m)}><CheckCircle2 size={13} /> Realizado</Button>
+                      <Button size="sm" variant="secondary" onClick={() => setFotosDe(m)}><Camera size={13} /> Fotos{(m as { fotos?: string[] | null }).fotos?.length ? ` (${(m as { fotos?: string[] | null }).fotos!.length})` : ''}</Button>
                       <button onClick={() => setDeleteTarget(m)} className="p-1.5 rounded text-red-400 hover:bg-red-50"><Trash2 size={14} /></button>
                     </div>
                   </Td>
@@ -143,6 +146,17 @@ export function Mantenimientos() {
           <Button variant="secondary" onClick={() => setModal(false)}>Cancelar</Button>
           <Button onClick={crear} disabled={!form.vencimiento}>Guardar</Button>
         </div>
+      </Modal>
+
+      <Modal open={!!fotosDe} onClose={() => setFotosDe(null)} title={`Fotos · ${fotosDe?.mantenimiento_tipos?.nombre || fotosDe?.descripcion || 'Mantenimiento'}`}>
+        {fotosDe && <>
+          <p className="text-sm text-slate-500 mb-3">Los vecinos del edificio las ven en la app, en Trabajos → Mantenimientos del edificio.</p>
+          <Fotos carpeta={`mantenimientos/${fotosDe.consorcio_id}/${fotosDe.id}`} fotos={fotosDe.fotos || []} onChange={async (fotos) => {
+            const { error } = await supabase.from('mantenimientos').update({ fotos }).eq('id', fotosDe.id);
+            if (!error) { setFotosDe({ ...fotosDe, fotos }); load(); }
+          }} />
+          <div className="flex justify-end mt-5"><Button variant="secondary" onClick={() => setFotosDe(null)}>Cerrar</Button></div>
+        </>}
       </Modal>
 
       <Modal open={tiposModal} onClose={() => setTiposModal(false)} title="Tipos de mantenimiento">

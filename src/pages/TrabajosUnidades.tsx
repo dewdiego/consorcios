@@ -5,6 +5,7 @@ import { useApp } from '@/context/AppContext';
 import { Badge, Button, Card, EmptyState, Input, Modal, PageHeader, Select, Spinner, Table, Td, Tabs, Textarea } from '@/components/ui';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Ayuda } from '@/components/Ayuda';
+import { Fotos } from '@/components/Fotos';
 import { PORTAL_URL, emailsConApp } from '@/lib/config';
 import { cuentaPredeterminada, fmtDate, fmtMoney, hoyISO, round2 } from '@/lib/engine';
 import { escHtml } from '@/lib/imprimir';
@@ -19,7 +20,7 @@ export type Trabajo = {
   id: string; consorcio_id: string; unidad_id: string; proveedor_id: string | null; numero: number; titulo: string; descripcion: string | null;
   a_cargo: 'propietario' | 'consorcio' | 'compartido'; monto: number; fecha_aviso: string; fecha_realizado: string | null;
   estado: 'avisado' | 'realizado' | 'confirmado' | 'observado' | 'cerrado'; avisado_at: string | null; confirmado_at: string | null; confirmado_por: string | null;
-  observacion_propietario: string | null; archivo_path: string | null; notas: string | null; created_at: string;
+  observacion_propietario: string | null; archivo_path: string | null; fotos?: string[] | null; notas: string | null; created_at: string;
   unidades?: Unidad; proveedores?: Proveedor; trabajos_pagos?: Pago[];
 };
 type Pago = { id: string; trabajo_id: string; fecha: string; monto: number; metodo: string; comprobante: string | null; notas: string | null };
@@ -110,6 +111,7 @@ export function TrabajosUnidades() {
         <tr><td style="padding:3px 10px 3px 0;color:#64748b">A cargo de</td><td>${A_CARGO[t.a_cargo]}</td></tr>
         ${Number(t.monto) > 0 ? `<tr><td style="padding:3px 10px 3px 0;color:#64748b">Importe a su cargo</td><td><b>${fmtMoney(Number(t.monto))}</b>${saldo(t) < Number(t.monto) ? ` (pagado ${fmtMoney(pagado(t))}, saldo ${fmtMoney(saldo(t))})` : ''}</td></tr>` : ''}
       </table>
+      ${(t.fotos || []).length ? `<p style="margin:16px 0 6px;color:#64748b">Fotos del trabajo (tocá una para verla en grande):</p><div>${(t.fotos || []).map((f) => `<a href="${url(f)}"><img src="${url(f)}" alt="Foto del trabajo" width="150" height="150" style="width:150px;height:150px;object-fit:cover;border-radius:8px;border:1px solid #e2e8f0;margin:0 6px 6px 0"></a>`).join('')}</div>` : ''}
       <p style="margin-top:16px">Por favor, <b>confirmá el trabajo</b> desde el portal, o dejanos tu observación:</p>
       <a href="${PORTAL_URL}" style="display:inline-block;background:#1f6fd0;color:#fff;padding:10px 18px;border-radius:8px;text-decoration:none">Entrar al portal</a>
       <p style="font-size:12px;color:#94a3b8;margin-top:20px">${escHtml(consorcio?.nombre)} · Administración</p></div>`;
@@ -261,6 +263,13 @@ export function TrabajosUnidades() {
           </div>
           {detalle.observacion_propietario && <p className="text-red-600 bg-red-50 rounded-lg p-3">Observación del propietario: {detalle.observacion_propietario}</p>}
           {detalle.archivo_path && <a href={url(detalle.archivo_path)} target="_blank" rel="noopener" className="inline-flex items-center gap-1 text-teal-600 font-medium"><ExternalLink size={13} /> Ver archivo adjunto</a>}
+          <div className="pt-2 border-t border-slate-100">
+            <p className="font-semibold text-slate-700 mb-1">Fotos <span className="font-normal text-xs text-slate-400">(el propietario las ve en la app)</span></p>
+            <Fotos carpeta={`trabajos/${detalle.consorcio_id}/${detalle.id}`} fotos={detalle.fotos || []} onChange={async (fotos) => {
+              const { error } = await supabase.from('trabajos_unidad').update({ fotos }).eq('id', detalle.id);
+              if (!error) { setDetalle({ ...detalle, fotos }); load(); }
+            }} />
+          </div>
           <div className="pt-2 border-t border-slate-100">
             <p className="font-semibold text-slate-700 mb-1">Pagos</p>
             {(detalle.trabajos_pagos || []).length === 0 ? <p className="text-slate-400">Sin pagos registrados.</p> : (detalle.trabajos_pagos || []).map((p) => (

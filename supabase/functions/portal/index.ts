@@ -86,8 +86,7 @@ async function proveedorDe(sb: ReturnType<typeof createClient>, email: string) {
 
 /** Todo lo que ve un vecino en el portal: unidades con su última expensa, comunicados, info útil. */
 async function datosDe(sb: ReturnType<typeof createClient>, email: string) {
-    const us = await unidadesDe(sb, email);
-    const [recibos, proveedor] = await Promise.all([recibosDe(sb, email), proveedorDe(sb, email)]);
+    const [us, recibos, proveedor] = await Promise.all([unidadesDe(sb, email), recibosDe(sb, email), proveedorDe(sb, email)]);
     if (us.length === 0) {
       // Empleado o proveedor sin unidad a su nombre: entra sólo a lo suyo
       if (!recibos.length && !proveedor) return { error: 'Tu mail ya no figura en ninguna unidad.' };
@@ -98,23 +97,52 @@ async function datosDe(sb: ReturnType<typeof createClient>, email: string) {
     const admIds = [...new Set(us.map((u) => u.consorcios?.administracion_id).filter(Boolean))] as string[];
     const generalDe = (col = 'consorcio_id') => admIds.length ? `${col}.in.(${consorcioIds.join(',')}),and(${col}.is.null,administracion_id.in.(${admIds.join(',')}))` : `${col}.in.(${consorcioIds.join(',')})`;
 
-    // Última liquidación cerrada/enviada de cada consorcio + el cupón de cada unidad
-    const { data: liqs } = await sb.from('liquidaciones')
-      .select('id, consorcio_id, periodo, estado, fecha_vencimiento_1, fecha_vencimiento_2, pdf_path')
-      .in('consorcio_id', consorcioIds).neq('estado', 'abierta').order('periodo', { ascending: false });
-    const ultimaPorConsorcio = new Map<string, NonNullable<typeof liqs>[number]>();
-    for (const l of liqs || []) if (!ultimaPorConsorcio.has(l.consorcio_id)) ultimaPorConsorcio.set(l.consorcio_id, l);
-    const liqIds = [...ultimaPorConsorcio.values()].map((l) => l.id);
-    const { data: cupones } = liqIds.length
-      ? await sb.from('cupones').select('liquidacion_id, unidad_id, saldo_anterior, intereses, total, total_2do_venc, estado').in('liquidacion_id', liqIds).in('unidad_id', us.map((u) => u.id))
-      : { data: [] };
-    const { data: pagos } = await sb.from('pagos').select('unidad_id, fecha, monto, metodo').in('unidad_id', us.map((u) => u.id)).order('fecha', { ascending: false }).limit(30);
-    // Gastos de la última expensa con sus facturas (si el consorcio lo tiene habilitado) + carpeta externa de comprobantes
-    const { data: confs } = await sb.from('consorcios').select('id, url_comprobantes, mostrar_facturas_portal').in('id', consorcioIds);
-    const liqConGastos = liqIds.filter((id) => { const l = [...ultimaPorConsorcio.values()].find((x) => x.id === id); const c = (confs || []).find((x) => x.id === l?.consorcio_id); return c?.mostrar_facturas_portal !== false; });
-    const { data: gastos } = liqConGastos.length
-      ? await sb.from('gastos').select('liquidacion_id, fecha, descripcion, categoria, monto, tipo_comprobante, comprobante, archivo_path, proveedores(nombre), rubros(nombre)').in('liquidacion_id', liqConGastos).order('fecha')
-      : { data: [] };
+    const uIds = us.map((u) => u.id); const hoy = new Date().toISOString().slice(0, 10);
+    const propias = us.filter((u) => (u.propietario_email || '').toLowerCase() === email).map((u) => u.id);
+    const COLS_ADM = 'nombre, telefono, email, direccion, horario_atencion';
+
+    // Expensas: última liquidación cerrada/enviada de cada consorcio y, con ella, el cupón de cada unidad y los gastos con sus facturas
+    const expensas = async () => {
+      const [{ data: liqs }, { data: confs }] = await Promise.all([
+        sb.from('liquidaciones').select('id, consorcio_id, periodo, estado, fecha_vencimiento_1, fecha_vencimiento_2, pdf_path').in('consorcio_id', consorcioIds).neq('estado', 'abierta').order('periodo', { ascending: false }),
+        sb.from('consorcios').select('id, url_comprobantes, mostrar_facturas_portal').in('id', consorcioIds),
+      ]);
+      const ultimaPorConsorcio = new Map<string, NonNullable<typeof liqs>[number]>();
+      for (const l of liqs || []) if (!ultimaPorConsorcio.has(l.consorcio_id)) ultimaPorConsorcio.set(l.consorcio_id, l);
+      const liqIds = [...ultimaPorConsorcio.values()].map((l) => l.id);
+      const liqConGastos = liqIds.filter((id) => { const l = [...ultimaPorConsorcio.values()].find((x) => x.id === id); const c = (confs || []).find((x) => x.id === l?.consorcio_id); return c?.mostrar_facturas_portal !== false; });
+      const [{ data: cupones }, { data: gastos }] = await Promise.all([
+        liqIds.length ? sb.from('cupones').select('liquidacion_id, unidad_id, saldo_anterior, intereses, total, total_2do_venc, estado').in('liquidacion_id', liqIds).in('unidad_id', uIds) : Promise.resolve({ data: [] }),
+        liqConGastos.length ? sb.from('gastos').select('liquidacion_id, fecha, descripcion, categoria, monto, tipo_comprobante, comprobante, archivo_path, proveedores(nombre), rubros(nombre)').in('liquidacion_id', liqConGastos).order('fecha') : Promise.resolve({ data: [] }),
+      ]);
+      return { ultimaPorConsorcio, confs, cupones, gastos };
+    };
+
+    // Todas las consultas salen juntas (antes iban una detrás de otra y el portal tardaba varios segundos en abrir)
+    const [{ ultimaPorConsorcio, confs, cupones, gastos }, { data: pagos }, { data: comunicados }, { data: subs }, { data: adm }, { data: info }, { data: tels }, { data: trabs },
+      { data: informados }, { data: amen }, { data: resv }, { data: infr }, { data: reun }, { data: mants }] = await Promise.all([
+      expensas(),
+      sb.from('pagos').select('unidad_id, fecha, monto, metodo').in('unidad_id', uIds).order('fecha', { ascending: false }).limit(30),
+      sb.from('comunicados').select('id, titulo, contenido, tipo, fecha_publicacion, consorcio_id, adjunto_path, consorcios(nombre)')
+        .eq('seccion', 'comunicados').eq('activo', true).neq('estado', 'borrador').or(generalDe()).order('fecha_publicacion', { ascending: false }).limit(30),
+      sb.from('push_suscripciones').select('endpoint').ilike('email', email).eq('activa', true),
+      admIds.length ? sb.from('administracion').select(COLS_ADM).eq('id', admIds[0]).maybeSingle() : sb.from('administracion').select(COLS_ADM).limit(1).maybeSingle(),
+      // Info útil: datos cargados por el admin y teléfonos (generales + del consorcio)
+      sb.from('portal_info').select('titulo, contenido, consorcio_id, consorcios(nombre)').eq('activo', true).or(generalDe()).order('orden').order('created_at'),
+      sb.from('telefonos').select('nombre, categoria, telefono, notas, consorcio_id, consorcios(nombre)').eq('visible_portal', true).or(generalDe()).order('categoria').order('nombre'),
+      // Trabajos en sus unidades (sólo propietario), con pagos
+      sb.from('trabajos_unidad').select('id, unidad_id, numero, titulo, descripcion, a_cargo, monto, fecha_aviso, fecha_realizado, estado, confirmado_at, observacion_propietario, archivo_path, fotos, proveedores(nombre), trabajos_pagos(fecha, monto, metodo)')
+        .in('unidad_id', propias).neq('estado', 'cerrado').order('numero', { ascending: false }),
+      // Pagos informados, reservas, infracciones y reuniones
+      sb.from('pagos_informados').select('id, unidad_id, fecha, monto, metodo, estado, motivo, created_at').in('unidad_id', uIds).order('created_at', { ascending: false }).limit(20),
+      sb.from('amenities').select('id, consorcio_id, nombre, mensaje, max_dia, max_semana, max_mes, dias_anticipacion, dias_cancelacion, costo, horarios').in('consorcio_id', consorcioIds).eq('reservable', true).order('nombre'),
+      sb.from('reservas').select('id, amenity_id, unidad_id, fecha, desde, hasta, estado, costo').in('consorcio_id', consorcioIds).eq('estado', 'activa').gte('fecha', hoy).order('fecha'),
+      propias.length ? sb.from('infracciones').select('id, unidad_id, tipo, fecha, descripcion, monto, vence_descargo, estado, descargo, resolucion').in('unidad_id', propias).neq('estado', 'cargada').order('fecha', { ascending: false }).limit(20) : Promise.resolve({ data: [] }),
+      sb.from('reuniones').select('id, consorcio_id, titulo, descripcion, fecha, hora, plataforma, link').in('consorcio_id', consorcioIds).gte('fecha', hoy).not('notificada_at', 'is', null).order('fecha'),
+      // Mantenimientos y controles del edificio (ascensores, matafuegos, obras en curso): los ven todos los vecinos del consorcio
+      sb.from('mantenimientos').select('id, consorcio_id, descripcion, ultimo_mnt, vencimiento, recurrente, fotos, mantenimiento_tipos(nombre), proveedores(nombre)').in('consorcio_id', consorcioIds).order('vencimiento'),
+    ]);
+
     const gastosDe = (liqId: string) => (gastos || []).filter((g) => g.liquidacion_id === liqId).map((g) => ({
       fecha: g.fecha, descripcion: g.descripcion, categoria: g.categoria, monto: Number(g.monto), comprobante: g.comprobante, tipo_comprobante: g.tipo_comprobante,
       proveedor: (g.proveedores as unknown as { nombre: string } | null)?.nombre || null, rubro: (g.rubros as unknown as { nombre: string } | null)?.nombre || null,
@@ -141,54 +169,25 @@ async function datosDe(sb: ReturnType<typeof createClient>, email: string) {
       };
     });
 
-    const { data: comunicados } = await sb.from('comunicados')
-      .select('id, titulo, contenido, tipo, fecha_publicacion, consorcio_id, adjunto_path, consorcios(nombre)')
-      .eq('seccion', 'comunicados').eq('activo', true).neq('estado', 'borrador')
-      .or(generalDe())
-      .order('fecha_publicacion', { ascending: false }).limit(30);
     const coms = (comunicados || []).map((c) => ({
       ...c, consorcio: (c.consorcios as unknown as { nombre: string } | null)?.nombre || 'Todos', consorcios: undefined,
       adjunto_url: c.adjunto_path ? sb.storage.from('archivos').getPublicUrl(c.adjunto_path).data.publicUrl : null,
     }));
 
-    const { data: subs } = await sb.from('push_suscripciones').select('endpoint').ilike('email', email).eq('activa', true);
-    const { data: adm } = admIds.length
-      ? await sb.from('administracion').select('nombre, telefono, email, direccion, horario_atencion').eq('id', admIds[0]).maybeSingle()
-      : await sb.from('administracion').select('nombre, telefono, email, direccion, horario_atencion').limit(1).maybeSingle();
-    // Info útil: administración, datos cargados por el admin y teléfonos (generales + del consorcio)
-    const [{ data: info }, { data: tels }] = await Promise.all([
-      sb.from('portal_info').select('titulo, contenido, consorcio_id, consorcios(nombre)').eq('activo', true).or(generalDe()).order('orden').order('created_at'),
-      sb.from('telefonos').select('nombre, categoria, telefono, notas, consorcio_id, consorcios(nombre)').eq('visible_portal', true).or(generalDe()).order('categoria').order('nombre'),
-    ]);
+    const fotosUrl = (rutas: unknown) => ((rutas as string[] | null) || []).map((r) => sb.storage.from('archivos').getPublicUrl(r).data.publicUrl);
     const conNombre = <T extends { consorcios?: unknown }>(x: T) => ({ ...x, consorcio: (x.consorcios as { nombre: string } | null)?.nombre || null, consorcios: undefined });
-    // Trabajos en sus unidades (sólo propietario), con pagos
-    const { data: trabs } = await sb.from('trabajos_unidad').select('id, unidad_id, numero, titulo, descripcion, a_cargo, monto, fecha_aviso, fecha_realizado, estado, confirmado_at, observacion_propietario, archivo_path, proveedores(nombre), trabajos_pagos(fecha, monto, metodo)')
-      .in('unidad_id', us.filter((u) => (u.propietario_email || '').toLowerCase() === email).map((u) => u.id)).neq('estado', 'cerrado').order('numero', { ascending: false });
     const trabajos = (trabs || []).map((t) => {
       const u = us.find((x) => x.id === t.unidad_id);
       const pagos = (t.trabajos_pagos as { fecha: string; monto: number; metodo: string }[] | null) || [];
       const pagado = pagos.reduce((a, p) => a + Number(p.monto), 0);
       return { ...t, trabajos_pagos: undefined, pagos, pagado, saldo: Math.round((Number(t.monto) - pagado) * 100) / 100, proveedor: (t.proveedores as unknown as { nombre: string } | null)?.nombre || null, proveedores: undefined,
-        unidad: u ? `UF ${u.uf} · ${u.depto}` : '', consorcio: u?.consorcios?.nombre || '', archivo_url: t.archivo_path ? sb.storage.from('archivos').getPublicUrl(t.archivo_path).data.publicUrl : null };
+        unidad: u ? `UF ${u.uf} · ${u.depto}` : '', consorcio: u?.consorcios?.nombre || '', archivo_url: t.archivo_path ? sb.storage.from('archivos').getPublicUrl(t.archivo_path).data.publicUrl : null, fotos: fotosUrl(t.fotos) };
     });
-    // ---- Pagos informados, reservas, infracciones y reuniones ----
-    const uIds = us.map((u) => u.id); const hoy = new Date().toISOString().slice(0, 10);
-    const propias = us.filter((u) => (u.propietario_email || '').toLowerCase() === email).map((u) => u.id);
-    const [{ data: informados }, { data: amen }, { data: resv }, { data: infr }, { data: reun }] = await Promise.all([
-      sb.from('pagos_informados').select('id, unidad_id, fecha, monto, metodo, estado, motivo, created_at').in('unidad_id', uIds).order('created_at', { ascending: false }).limit(20),
-      sb.from('amenities').select('id, consorcio_id, nombre, mensaje, max_dia, max_semana, max_mes, dias_anticipacion, dias_cancelacion, costo, horarios').in('consorcio_id', consorcioIds).eq('reservable', true).order('nombre'),
-      sb.from('reservas').select('id, amenity_id, unidad_id, fecha, desde, hasta, estado, costo').in('consorcio_id', consorcioIds).eq('estado', 'activa').gte('fecha', hoy).order('fecha'),
-      propias.length ? sb.from('infracciones').select('id, unidad_id, tipo, fecha, descripcion, monto, vence_descargo, estado, descargo, resolucion').in('unidad_id', propias).neq('estado', 'cargada').order('fecha', { ascending: false }).limit(20) : Promise.resolve({ data: [] }),
-      sb.from('reuniones').select('id, consorcio_id, titulo, descripcion, fecha, hora, plataforma, link').in('consorcio_id', consorcioIds).gte('fecha', hoy).not('notificada_at', 'is', null).order('fecha'),
-    ]);
     const nombreCons = (id: string) => us.find((u) => u.consorcio_id === id)?.consorcios?.nombre || '';
     const ufDe = (id: string) => { const u = us.find((x) => x.id === id); return u ? `UF ${u.uf} · ${u.depto}` : ''; };
-    // Mantenimientos y controles del edificio (ascensores, matafuegos, obras en curso): los ven todos los vecinos del consorcio
-    const { data: mants } = await sb.from('mantenimientos').select('id, consorcio_id, descripcion, ultimo_mnt, vencimiento, recurrente, mantenimiento_tipos(nombre), proveedores(nombre)')
-      .in('consorcio_id', consorcioIds).order('vencimiento');
     const mantenimientos = (mants || []).map((m) => ({
       id: m.id, consorcio: nombreCons(m.consorcio_id), tipo: (m.mantenimiento_tipos as unknown as { nombre: string } | null)?.nombre || null, descripcion: m.descripcion,
-      proveedor: (m.proveedores as unknown as { nombre: string } | null)?.nombre || null, ultimo_mnt: m.ultimo_mnt, vencimiento: m.vencimiento, recurrente: m.recurrente,
+      proveedor: (m.proveedores as unknown as { nombre: string } | null)?.nombre || null, ultimo_mnt: m.ultimo_mnt, vencimiento: m.vencimiento, recurrente: m.recurrente, fotos: fotosUrl(m.fotos),
     }));
     // De las reservas ajenas sólo se informa que el turno está ocupado (sin datos de quién)
     const ocupacion = (resv || []).map((r) => ({ amenity_id: r.amenity_id, fecha: r.fecha, desde: r.desde }));
