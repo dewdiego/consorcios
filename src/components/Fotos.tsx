@@ -23,8 +23,9 @@ export const urlFoto = (p: string) => supabase.storage.from('archivos').getPubli
  * @param carpeta  dónde se guardan dentro del almacenamiento (ej. `trabajos/<consorcio>/<id>`)
  * @param fotos    rutas ya guardadas
  * @param onChange recibe la lista nueva de rutas: quien usa el componente la guarda en la base
+ * @param enFormulario dentro de un formulario con botón Guardar: al quitar una foto no se borra el archivo, por si después se cancela
  */
-export function Fotos({ carpeta, fotos, onChange, soloLectura }: { carpeta: string; fotos: string[]; onChange: (rutas: string[]) => void | Promise<void>; soloLectura?: boolean }) {
+export function Fotos({ carpeta, fotos, onChange, soloLectura, enFormulario }: { carpeta: string; fotos: string[]; onChange: (rutas: string[]) => void | Promise<void>; soloLectura?: boolean; enFormulario?: boolean }) {
   const [subiendo, setSubiendo] = useState(0);
   const [error, setError] = useState('');
 
@@ -44,7 +45,7 @@ export function Fotos({ carpeta, fotos, onChange, soloLectura }: { carpeta: stri
   };
   const quitar = async (ruta: string) => {
     await onChange(fotos.filter((x) => x !== ruta));
-    await supabase.storage.from('archivos').remove([ruta]); // si no se puede borrar el archivo, igual deja de mostrarse
+    if (!enFormulario) await supabase.storage.from('archivos').remove([ruta]); // si no se puede borrar el archivo, igual deja de mostrarse
   };
 
   return (

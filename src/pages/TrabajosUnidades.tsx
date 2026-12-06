@@ -45,6 +45,7 @@ export function TrabajosUnidades() {
   const [editing, setEditing] = useState<Trabajo | null>(null);
   const [form, setForm] = useState({ ...vacio });
   const [archivo, setArchivo] = useState<File | null>(null);
+  const [fotosForm, setFotosForm] = useState<string[]>([]);   // fotos del trabajo que se está cargando o editando
   const [pagoDe, setPagoDe] = useState<Trabajo | null>(null);
   const [pagoForm, setPagoForm] = useState({ fecha: hoyISO(), monto: '', metodo: 'transferencia', comprobante: '', notas: '', aCaja: true });
   const [borrar, setBorrar] = useState<Trabajo | null>(null);
@@ -85,7 +86,7 @@ export function TrabajosUnidades() {
     const payload = {
       consorcio_id: consorcio.id, unidad_id: form.unidad_id, proveedor_id: form.proveedor_id || null, titulo: form.titulo.trim(), descripcion: form.descripcion || null,
       a_cargo: form.a_cargo, monto: parseFloat(form.monto) || 0, fecha_aviso: form.fecha_aviso, fecha_realizado: form.fecha_realizado || null, notas: form.notas || null,
-      ...(archivo_path ? { archivo_path } : {}), ...(form.fecha_realizado && (!editing || editing.estado === 'avisado') ? { estado: 'realizado' } : {}),
+      fotos: fotosForm, ...(archivo_path ? { archivo_path } : {}), ...(form.fecha_realizado && (!editing || editing.estado === 'avisado') ? { estado: 'realizado' } : {}),
     };
     const { error } = editing ? await supabase.from('trabajos_unidad').update(payload).eq('id', editing.id) : await supabase.from('trabajos_unidad').insert(payload);
     if (error) throw new Error(error.message);
@@ -174,7 +175,7 @@ export function TrabajosUnidades() {
   return (
     <div>
       <PageHeader title={`Trabajos en unidades · ${consorcio.nombre}`} subtitle="Arreglos y mejoras en unidades: aviso, confirmación del propietario y cobro"
-        action={<Button onClick={() => { setEditing(null); setForm({ ...vacio }); setArchivo(null); setModal(true); }}><Plus size={16} /> Nuevo trabajo</Button>} />
+        action={<Button onClick={() => { setEditing(null); setForm({ ...vacio }); setArchivo(null); setFotosForm([]); setModal(true); }}><Plus size={16} /> Nuevo trabajo</Button>} />
       {msg && <div className={`text-sm rounded-lg px-4 py-2.5 mb-4 ${msg.startsWith('Error') ? 'bg-red-50 text-red-700' : 'bg-emerald-50 text-emerald-700'}`}>{msg}</div>}
       <Ayuda id="trabajos" titulo="Cómo funciona">
         <ol>
@@ -212,7 +213,7 @@ export function TrabajosUnidades() {
                   {t.estado === 'avisado' && <button title="Marcar realizado" onClick={() => cambiarEstado(t, 'realizado')} className="p-1.5 rounded text-blue-600 hover:bg-blue-50"><CheckCircle2 size={14} /></button>}
                   {(t.estado === 'realizado' || t.estado === 'observado') && <Button size="sm" variant="secondary" onClick={() => cambiarEstado(t, 'confirmado')}>Confirmar</Button>}
                   {t.estado !== 'cerrado' && (saldo(t) <= 0.01 || Number(t.monto) === 0) && t.estado === 'confirmado' && <Button size="sm" onClick={() => cambiarEstado(t, 'cerrado')}>Cerrar</Button>}
-                  <button title="Editar" onClick={() => { setEditing(t); setForm({ unidad_id: t.unidad_id, proveedor_id: t.proveedor_id || '', titulo: t.titulo, descripcion: t.descripcion || '', a_cargo: t.a_cargo, monto: String(t.monto), fecha_aviso: t.fecha_aviso, fecha_realizado: t.fecha_realizado || '', notas: t.notas || '' }); setArchivo(null); setModal(true); }} className="p-1.5 rounded text-teal-600 hover:bg-teal-50"><Pencil size={14} /></button>
+                  <button title="Editar" onClick={() => { setEditing(t); setForm({ unidad_id: t.unidad_id, proveedor_id: t.proveedor_id || '', titulo: t.titulo, descripcion: t.descripcion || '', a_cargo: t.a_cargo, monto: String(t.monto), fecha_aviso: t.fecha_aviso, fecha_realizado: t.fecha_realizado || '', notas: t.notas || '' }); setArchivo(null); setFotosForm(t.fotos || []); setModal(true); }} className="p-1.5 rounded text-teal-600 hover:bg-teal-50"><Pencil size={14} /></button>
                   <button onClick={() => setBorrar(t)} className="p-1.5 rounded text-red-400 hover:bg-red-50"><Trash2 size={14} /></button>
                 </div></Td>
               </tr>
@@ -232,7 +233,9 @@ export function TrabajosUnidades() {
           <Input label="Fecha de aviso" type="date" value={form.fecha_aviso} onChange={(v) => setForm({ ...form, fecha_aviso: v })} />
           <Input label="Fecha de realización (si ya se hizo)" type="date" value={form.fecha_realizado} onChange={(v) => setForm({ ...form, fecha_realizado: v })} />
           <div className="col-span-2"><Input label="Notas internas (no las ve el propietario)" value={form.notas} onChange={(v) => setForm({ ...form, notas: v })} /></div>
-          <label className="col-span-2 text-sm text-slate-600"><span className="text-xs font-medium text-slate-500 block mb-1">Presupuesto / foto / factura (PDF o imagen)</span><span className="inline-flex items-center gap-1.5 border border-slate-200 rounded-lg px-3 py-2 cursor-pointer hover:bg-slate-50 text-xs"><Upload size={13} /> {archivo ? archivo.name : editing?.archivo_path ? 'Reemplazar archivo' : 'Elegir archivo'}<input type="file" accept="application/pdf,image/*" className="hidden" onChange={(e) => setArchivo(e.target.files?.[0] || null)} /></span></label>
+          <div className="col-span-2"><span className="text-xs font-medium text-slate-500 block mb-1">Fotos del trabajo (el propietario las ve en la app y en el mail del aviso)</span>
+            <Fotos carpeta={`trabajos/${consorcio.id}/${editing?.id || 'nuevos'}`} fotos={fotosForm} onChange={setFotosForm} enFormulario /></div>
+          <label className="col-span-2 text-sm text-slate-600"><span className="text-xs font-medium text-slate-500 block mb-1">Presupuesto o factura (un archivo, PDF o imagen)</span><span className="inline-flex items-center gap-1.5 border border-slate-200 rounded-lg px-3 py-2 cursor-pointer hover:bg-slate-50 text-xs"><Upload size={13} /> {archivo ? archivo.name : editing?.archivo_path ? 'Reemplazar archivo' : 'Elegir archivo'}<input type="file" accept="application/pdf,image/*" className="hidden" onChange={(e) => setArchivo(e.target.files?.[0] || null)} /></span></label>
         </div>
         <div className="flex justify-end gap-2 mt-5"><Button variant="secondary" onClick={() => setModal(false)}>Cancelar</Button><Button onClick={guardar} disabled={busy}>Guardar</Button></div>
       </Modal>

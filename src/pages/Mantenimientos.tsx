@@ -26,6 +26,7 @@ export function Mantenimientos() {
   const [nuevoTipo, setNuevoTipo] = useState({ nombre: '', periodicidad_dias: '30' });
   const [form, setForm] = useState({ tipo: '', proveedor_id: '', descripcion: '', ultimo_mnt: '', vencimiento: '', recurrente: true, periodicidad_dias: '30' });
   const [deleteTarget, setDeleteTarget] = useState<Mantenimiento | null>(null);
+  const [fotosForm, setFotosForm] = useState<string[]>([]);   // fotos del mantenimiento que se está cargando
   const [fotosDe, setFotosDe] = useState<(Mantenimiento & { fotos?: string[] | null }) | null>(null);
 
   const load = async () => {
@@ -53,7 +54,7 @@ export function Mantenimientos() {
       tipo_id = (nuevo as { id: string } | null)?.id || null;
     }
     await supabase.from('mantenimientos').insert({
-      consorcio_id: consorcio.id, tipo_id, proveedor_id: form.proveedor_id || null,
+      consorcio_id: consorcio.id, tipo_id, fotos: fotosForm, proveedor_id: form.proveedor_id || null,
       descripcion: form.descripcion || null, ultimo_mnt: form.ultimo_mnt || null, vencimiento: form.vencimiento,
       recurrente: form.recurrente, periodicidad_dias: parseInt(form.periodicidad_dias) || 30,
     });
@@ -89,7 +90,7 @@ export function Mantenimientos() {
       <PageHeader title={`Mantenimientos y controles · ${consorcio.nombre}`} subtitle="Controles obligatorios con vencimiento (ascensores, matafuegos, tanques, fumigación)"
         action={<div className="flex gap-2">
           <Button variant="secondary" onClick={() => setTiposModal(true)}><Settings2 size={15} /> Tipos</Button>
-          <Button onClick={() => setModal(true)}><Plus size={16} /> Nuevo</Button>
+          <Button onClick={() => { setFotosForm([]); setModal(true); }}><Plus size={16} /> Nuevo</Button>
         </div>} />
 
       {loading ? <Spinner /> : items.length === 0 ? (
@@ -141,6 +142,8 @@ export function Mantenimientos() {
             <input type="checkbox" checked={form.recurrente} onChange={(e) => setForm({ ...form, recurrente: e.target.checked })} className="rounded" />
             Recurrente (se renueva al registrarlo)
           </label>
+          <div className="sm:col-span-2"><span className="block text-sm font-medium text-slate-600 mb-1.5">Fotos (los vecinos las ven en la app)</span>
+            <Fotos carpeta={`mantenimientos/${consorcio.id}/nuevos`} fotos={fotosForm} onChange={setFotosForm} enFormulario /></div>
         </div>
         <div className="flex justify-end gap-2 mt-5">
           <Button variant="secondary" onClick={() => setModal(false)}>Cancelar</Button>
