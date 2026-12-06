@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ImagePlus, X } from 'lucide-react';
+import { Camera, ImagePlus, X } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 
 /*
@@ -28,6 +28,10 @@ export const urlFoto = (p: string) => supabase.storage.from('archivos').getPubli
 export function Fotos({ carpeta, fotos, onChange, soloLectura, enFormulario }: { carpeta: string; fotos: string[]; onChange: (rutas: string[]) => void | Promise<void>; soloLectura?: boolean; enFormulario?: boolean }) {
   const [subiendo, setSubiendo] = useState(0);
   const [error, setError] = useState('');
+  // En celular o tablet se ofrece además un botón que abre la cámara directo (el selector del teléfono a veces sólo muestra la galería)
+  const [tactil] = useState(() => typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches);
+  const cuadro = `w-24 h-24 rounded-lg border-2 border-dashed border-slate-300 text-slate-500 flex flex-col items-center justify-center text-xs text-center cursor-pointer hover:border-teal-500 hover:text-teal-600 ${subiendo ? 'opacity-60 pointer-events-none' : ''}`;
+  const alElegir = (e: React.ChangeEvent<HTMLInputElement>) => { const f = e.target.files; const el = e.target; agregar(f).finally(() => { el.value = ''; }); };
 
   const agregar = async (files: FileList | null) => {
     const lista = [...(files || [])].filter((f) => f.type.startsWith('image/')).slice(0, MAX_FOTOS - fotos.length);
@@ -57,12 +61,16 @@ export function Fotos({ carpeta, fotos, onChange, soloLectura, enFormulario }: {
             {!soloLectura && <button type="button" onClick={() => quitar(p)} title="Quitar foto" className="absolute -top-1.5 -right-1.5 bg-white border border-slate-200 rounded-full p-0.5 text-slate-500 hover:text-red-600 shadow-sm"><X size={13} /></button>}
           </div>
         ))}
-        {!soloLectura && fotos.length < MAX_FOTOS && (
-          <label className={`w-24 h-24 rounded-lg border-2 border-dashed border-slate-300 text-slate-500 flex flex-col items-center justify-center text-xs text-center cursor-pointer hover:border-teal-500 hover:text-teal-600 ${subiendo ? 'opacity-60 pointer-events-none' : ''}`}>
-            <ImagePlus size={20} className="mb-1" />{subiendo ? `Subiendo ${subiendo}…` : 'Agregar fotos'}
-            <input type="file" accept="image/*" multiple className="hidden" onChange={(e) => { const f = e.target.files; agregar(f).finally(() => { e.target.value = ''; }); }} />
+        {!soloLectura && fotos.length < MAX_FOTOS && <>
+          {tactil && <label className={cuadro}>
+            <Camera size={20} className="mb-1" />{subiendo ? `Subiendo ${subiendo}…` : 'Sacar foto'}
+            <input type="file" accept="image/*" capture="environment" className="hidden" onChange={alElegir} />
+          </label>}
+          <label className={cuadro}>
+            <ImagePlus size={20} className="mb-1" />{subiendo && !tactil ? `Subiendo ${subiendo}…` : tactil ? 'Elegir de la galería' : 'Agregar fotos'}
+            <input type="file" accept="image/*" multiple className="hidden" onChange={alElegir} />
           </label>
-        )}
+        </>}
       </div>
       {!fotos.length && soloLectura && <p className="text-sm text-slate-400">Sin fotos.</p>}
       {error && <p className="text-xs text-red-600 mt-1">{error}</p>}
