@@ -11,13 +11,14 @@ import { cuentaPredeterminada, fmtDate, fmtMoney, hoyISO, round2 } from '@/lib/e
 import { escHtml } from '@/lib/imprimir';
 
 /*
-  Trabajos en unidades: arreglos o mejoras hechas en una unidad puntual (no en partes comunes).
-  Circuito: la administración carga el trabajo → avisa al propietario (mail + app) → el propietario lo confirma u observa
+  Trabajos: arreglos, mejoras y obras, en una unidad puntual o en el edificio (partes comunes). Una sola pantalla para los dos.
+  En una unidad: la administración carga el trabajo → avisa al propietario (mail + app) → el propietario lo confirma u observa
   desde el portal → se registran los pagos (parciales o totales) hasta saldarlo → se cierra.
+  Del edificio (unidad_id vacío): se carga → se avisa a todos los vecinos → se marca realizado → se cierra. Lo ve todo el consorcio.
 */
 
 export type Trabajo = {
-  id: string; consorcio_id: string; unidad_id: string; proveedor_id: string | null; numero: number; titulo: string; descripcion: string | null;
+  id: string; consorcio_id: string; unidad_id: string | null; proveedor_id: string | null; numero: number; titulo: string; descripcion: string | null;
   a_cargo: 'propietario' | 'consorcio' | 'compartido'; monto: number; fecha_aviso: string; fecha_realizado: string | null;
   estado: 'avisado' | 'realizado' | 'confirmado' | 'observado' | 'cerrado'; avisado_at: string | null; confirmado_at: string | null; confirmado_por: string | null;
   observacion_propietario: string | null; archivo_path: string | null; fotos?: string[] | null; notas: string | null; created_at: string;
@@ -29,8 +30,9 @@ const ESTADOS: Record<Trabajo['estado'], { label: string; color: 'amber' | 'blue
   avisado: { label: 'Avisado', color: 'amber' }, realizado: { label: 'Realizado', color: 'blue' }, confirmado: { label: 'Confirmado', color: 'green' },
   observado: { label: 'Observado', color: 'red' }, cerrado: { label: 'Cerrado', color: 'slate' },
 };
+const esEdificio = (t: { unidad_id: string | null }) => !t.unidad_id;
 const A_CARGO: Record<string, string> = { propietario: 'Propietario', consorcio: 'Consorcio', compartido: 'Compartido' };
-const vacio = { unidad_id: '', proveedor_id: '', titulo: '', descripcion: '', a_cargo: 'propietario', monto: '', fecha_aviso: hoyISO(), fecha_realizado: '', notas: '' };
+const vacio = { ambito: 'unidad' as 'unidad' | 'edificio', unidad_id: '', proveedor_id: '', titulo: '', descripcion: '', a_cargo: 'propietario', monto: '', fecha_aviso: hoyISO(), fecha_realizado: '', notas: '' };
 
 export function TrabajosUnidades() {
   const { consorcio } = useApp();
@@ -76,7 +78,9 @@ export function TrabajosUnidades() {
   const uLabel = (u?: Unidad | null) => (u ? `UF ${u.uf} · ${u.depto}${u.propietario ? ` · ${u.propietario}` : ''}` : '—');
 
   const guardar = () => run(async () => {
-    if (!consorcio || !form.unidad_id || !form.titulo.trim()) throw new Error('Elegí la unidad y poné un título.');
+    const delEdificio = form.ambito === 'edificio';
+    if (!consorcio || !form.titulo.trim()) throw new Error('Poné un título para el trabajo.');
+    if (!delEdificio && !form.unidad_id) throw new Error('Elegí la unidad, o marcá que el trabajo es del edificio.');
     let archivo_path: string | undefined;
     if (archivo) {
       archivo_path = `trabajos/${consorcio.id}/${Date.now()}_${archivo.name.replace(/[^\w.\-]/g, '_')}`;
@@ -84,18 +88,51 @@ export function TrabajosUnidades() {
       if (error) throw new Error(`No se pudo subir el archivo: ${error.message}`);
     }
     const payload = {
-      consorcio_id: consorcio.id, unidad_id: form.unidad_id, proveedor_id: form.proveedor_id || null, titulo: form.titulo.trim(), descripcion: form.descripcion || null,
-      a_cargo: form.a_cargo, monto: parseFloat(form.monto) || 0, fecha_aviso: form.fecha_aviso, fecha_realizado: form.fecha_realizado || null, notas: form.notas || null,
+      consorcio_id: consorcio.id, unidad_id: delEdificio ? null : form.unidad_id, proveedor_id: form.proveedor_id || null, titulo: form.titulo.trim(), descripcion: form.descripcion || null,
+      a_cargo: delEdificio ? 'consorcio' : form.a_cargo, monto: delEdificio ? 0 : parseFloat(form.monto) || 0, fecha_aviso: form.fecha_aviso, fecha_realizado: form.fecha_realizado || null, notas: form.notas || null,
       fotos: fotosForm, ...(archivo_path ? { archivo_path } : {}), ...(form.fecha_realizado && (!editing || editing.estado === 'avisado') ? { estado: 'realizado' } : {}),
     };
     const { error } = editing ? await supabase.from('trabajos_unidad').update(payload).eq('id', editing.id) : await supabase.from('trabajos_unidad').insert(payload);
     if (error) throw new Error(error.message);
     setModal(false); setArchivo(null);
-    return editing ? 'Trabajo actualizado.' : 'Trabajo cargado. Ahora podés avisarle al propietario con la campanita.';
+    return editing ? 'Trabajo actualizado.' : `Trabajo cargado. Ahora podés avisarle ${delEdificio ? 'a todos los vecinos' : 'al propietario'} con la campanita.`;
   });
 
   /** Aviso al propietario: mail (y push si tiene la app) por la cola de envíos. */
-  const avisar = (t: Trabajo) => run(async () => {
+  /** Trabajo del edificio: aviso a todos los vecinos con mail cargado (propietarios e inquilinos), por mail y por la app. */
+  const avisarEdificio = (t: Trabajo) => run(async () => {
+    const conApp = await emailsConApp(supabase);
+    const estadoTxt = t.estado === 'avisado' ? 'programado' : 'realizado';
+    const html = `<div style="font-family:Arial,sans-serif;max-width:560px;margin:auto;color:#334155">
+      <h2 style="color:#1b4a9e;margin:0 0 6px">${escHtml(t.titulo)}</h2>
+      <p style="margin:0 0 12px;color:#64748b">${escHtml(consorcio?.nombre)} · Trabajo en el edificio</p>
+      <p>Les informamos que se encuentra <b>${estadoTxt}</b> el siguiente trabajo en el edificio:</p>
+      ${t.descripcion ? `<p style="white-space:pre-wrap;background:#f8fafc;padding:10px;border-radius:8px">${escHtml(t.descripcion)}</p>` : ''}
+      <table style="font-size:14px;border-collapse:collapse">
+        ${t.fecha_realizado ? `<tr><td style="padding:3px 10px 3px 0;color:#64748b">Fecha</td><td>${fmtDate(t.fecha_realizado)}</td></tr>` : ''}
+        ${t.proveedores?.nombre ? `<tr><td style="padding:3px 10px 3px 0;color:#64748b">A cargo de</td><td>${escHtml(t.proveedores.nombre)}</td></tr>` : ''}
+      </table>
+      ${(t.fotos || []).length ? `<p style="margin:16px 0 6px;color:#64748b">Fotos del trabajo (tocá una para verla en grande):</p><div>${(t.fotos || []).map((f) => `<a href="${url(f)}"><img src="${url(f)}" alt="Foto del trabajo" width="150" height="150" style="width:150px;height:150px;object-fit:cover;border-radius:8px;border:1px solid #e2e8f0;margin:0 6px 6px 0"></a>`).join('')}</div>` : ''}
+      <p style="margin-top:16px">También lo podés ver en el portal, en la solapa Trabajos:</p>
+      <a href="${PORTAL_URL}" style="display:inline-block;background:#1f6fd0;color:#fff;padding:10px 18px;border-radius:8px;text-decoration:none">Entrar al portal</a>
+      <p style="font-size:12px;color:#94a3b8;margin-top:20px">${escHtml(consorcio?.nombre)} · Administración</p></div>`;
+    const filas: Record<string, unknown>[] = []; const vistos = new Set<string>();
+    for (const u of unidades) for (const [mail, nombre] of [[u.propietario_email, u.propietario], [u.inquilino_email, u.inquilino]] as [string | null, string | null][]) {
+      const email = (mail || '').trim().toLowerCase();
+      if (!email.includes('@') || vistos.has(email)) continue;
+      vistos.add(email);
+      filas.push({ consorcio_id: t.consorcio_id, unidad_id: u.id, trabajo_id: t.id, email, nombre, canal: 'mail', asunto: `Trabajo en el edificio: ${t.titulo} - ${consorcio?.nombre}`, html });
+      if (conApp.has(email)) filas.push({ consorcio_id: t.consorcio_id, unidad_id: u.id, trabajo_id: t.id, email, nombre, canal: 'push', asunto: t.titulo, html: null,
+        push_titulo: `Trabajo en el edificio · ${consorcio?.nombre}`, push_cuerpo: `${t.titulo}: ${estadoTxt}.`, push_url: PORTAL_URL });
+    }
+    if (!vistos.size) throw new Error('Ninguna unidad tiene mail cargado (Unidades).');
+    const { error } = await supabase.from('cola_envios').insert(filas);
+    if (error) throw new Error(error.message);
+    await supabase.from('trabajos_unidad').update({ avisado_at: new Date().toISOString() }).eq('id', t.id);
+    return `Aviso encolado a ${vistos.size} vecino(s) del edificio. Sale con el próximo procesamiento de la cola (Envíos de mail → Procesar ahora).`;
+  });
+
+  const avisar = (t: Trabajo) => esEdificio(t) ? avisarEdificio(t) : run(async () => {
     const u = t.unidades || unidades.find((x) => x.id === t.unidad_id);
     if (!u?.propietario_email) throw new Error('La unidad no tiene mail de propietario cargado (Unidades).');
     const email = u.propietario_email.trim().toLowerCase();
@@ -174,15 +211,16 @@ export function TrabajosUnidades() {
 
   return (
     <div>
-      <PageHeader title={`Trabajos en unidades · ${consorcio.nombre}`} subtitle="Arreglos y mejoras en unidades: aviso, confirmación del propietario y cobro"
+      <PageHeader title={`Trabajos · ${consorcio.nombre}`} subtitle="Arreglos, mejoras y obras, en una unidad o en el edificio: aviso a los vecinos, fotos y seguimiento"
         action={<Button onClick={() => { setEditing(null); setForm({ ...vacio }); setArchivo(null); setFotosForm([]); setModal(true); }}><Plus size={16} /> Nuevo trabajo</Button>} />
       {msg && <div className={`text-sm rounded-lg px-4 py-2.5 mb-4 ${msg.startsWith('Error') ? 'bg-red-50 text-red-700' : 'bg-emerald-50 text-emerald-700'}`}>{msg}</div>}
       <Ayuda id="trabajos" titulo="Cómo funciona">
         <ol>
-          <li><b>Nuevo trabajo</b>: unidad, qué se hace, quién lo paga y cuánto; opcionalmente el proveedor y un presupuesto/foto.</li>
-          <li><b>Campanita</b>: le manda al propietario un mail (y aviso en la app si la tiene) con el detalle y un botón para confirmar.</li>
-          <li>El propietario, desde el portal, marca <b>Confirmo</b> o deja una <b>observación</b>; acá cambia el estado solo y te llega una notificación.</li>
-          <li><b>Registrar pago</b>: cada pago parcial o total. Cuando el saldo llega a cero figura "Pagado"; entonces podés <b>cerrar</b> el trabajo.</li>
+          <li><b>Nuevo trabajo</b>: primero elegís si es <b>en una unidad</b> (lo ve sólo ese propietario) o <b>del edificio</b> (lo ven todos los vecinos). Después qué se hace, quién lo hace y las fotos.</li>
+          <li><b>Campanita</b>: avisa por mail y por la app. En una unidad le llega al propietario; en uno del edificio, a todos los vecinos con mail cargado.</li>
+          <li><b>En una unidad</b>: el propietario marca <b>Confirmo</b> o deja una <b>observación</b> desde el portal; acá cambia el estado solo y te llega un mail y una notificación. Con <b>Registrar pago</b> anotás lo que va pagando, y cuando el saldo llega a cero lo podés <b>cerrar</b>.</li>
+          <li><b>Del edificio</b>: no lleva confirmación ni cobro. Lo marcás <b>realizado</b> y después lo <b>cerrás</b>; mientras esté abierto los vecinos lo ven en la app.</li>
+          <li>Los controles con vencimiento (ascensor, matafuegos, tanques) no van acá: están en <b>Controles y vencimientos</b>.</li>
         </ol>
       </Ayuda>
       <Tabs active={tab} onChange={setTab} tabs={[
@@ -190,13 +228,13 @@ export function TrabajosUnidades() {
         { key: 'deuda', label: 'Con saldo a cobrar', badge: items.filter((t) => saldo(t) > 0.01 && Number(t.monto) > 0).length || undefined },
         { key: 'cerrados', label: 'Cerrados' },
       ]} />
-      {loading ? <Spinner /> : lista.length === 0 ? <Card><EmptyState icon={<Hammer size={28} />} title="Sin trabajos" subtitle="Cargá el primero con 'Nuevo trabajo'." /></Card> : (
+      {loading ? <Spinner /> : lista.length === 0 ? <Card><EmptyState icon={<Hammer size={28} />} title="Sin trabajos" subtitle="Cargá el primero con 'Nuevo trabajo': puede ser en una unidad o del edificio." /></Card> : (
         <Card>
-          <Table headers={['N°', 'Unidad', 'Trabajo', 'A cargo', 'Importe', 'Pagado', 'Saldo', 'Estado', 'Propietario', '']}>
+          <Table headers={['N°', 'Dónde', 'Trabajo', 'A cargo', 'Importe', 'Pagado', 'Saldo', 'Estado', 'Aviso', '']}>
             {lista.map((t) => (
               <tr key={t.id} className="hover:bg-slate-50">
                 <Td className="text-slate-400">{t.numero}</Td>
-                <Td className="font-medium">UF {t.unidades?.uf} · {t.unidades?.depto}<div className="text-xs text-slate-400">{t.unidades?.propietario}</div></Td>
+                <Td className="font-medium">{esEdificio(t) ? <>Edificio<div className="text-xs text-slate-400 font-normal">lo ven todos los vecinos</div></> : <>UF {t.unidades?.uf} · {t.unidades?.depto}<div className="text-xs text-slate-400 font-normal">{t.unidades?.propietario}</div></>}</Td>
                 <Td><button onClick={() => setDetalle(t)} className="text-left font-medium text-slate-800 hover:text-teal-600">{t.titulo}</button><div className="text-xs text-slate-400">{t.proveedores?.nombre || ''}{t.fecha_realizado ? ` · ${fmtDate(t.fecha_realizado)}` : ` · aviso ${fmtDate(t.fecha_aviso)}`}</div></Td>
                 <Td className="text-slate-500">{A_CARGO[t.a_cargo]}</Td>
                 <Td className="font-semibold">{Number(t.monto) ? fmtMoney(Number(t.monto)) : '—'}</Td>
@@ -208,12 +246,12 @@ export function TrabajosUnidades() {
                   {t.observacion_propietario && <div className="text-red-500 max-w-[180px] truncate" title={t.observacion_propietario}>“{t.observacion_propietario}”</div>}
                 </Td>
                 <Td><div className="flex gap-0.5 items-center">
-                  <button title="Avisar al propietario" onClick={() => avisar(t)} disabled={busy} className="p-1.5 rounded text-amber-600 hover:bg-amber-50"><Bell size={14} /></button>
+                  <button title={esEdificio(t) ? 'Avisar a todos los vecinos' : 'Avisar al propietario'} onClick={() => avisar(t)} disabled={busy} className="p-1.5 rounded text-amber-600 hover:bg-amber-50"><Bell size={14} /></button>
                   {Number(t.monto) > 0 && saldo(t) > 0.01 && <button title="Registrar pago" onClick={() => { setPagoForm({ fecha: hoyISO(), monto: String(saldo(t)), metodo: 'transferencia', comprobante: '', notas: '', aCaja: true }); setPagoDe(t); }} className="p-1.5 rounded text-emerald-600 hover:bg-emerald-50"><Receipt size={14} /></button>}
                   {t.estado === 'avisado' && <button title="Marcar realizado" onClick={() => cambiarEstado(t, 'realizado')} className="p-1.5 rounded text-blue-600 hover:bg-blue-50"><CheckCircle2 size={14} /></button>}
-                  {(t.estado === 'realizado' || t.estado === 'observado') && <Button size="sm" variant="secondary" onClick={() => cambiarEstado(t, 'confirmado')}>Confirmar</Button>}
-                  {t.estado !== 'cerrado' && (saldo(t) <= 0.01 || Number(t.monto) === 0) && t.estado === 'confirmado' && <Button size="sm" onClick={() => cambiarEstado(t, 'cerrado')}>Cerrar</Button>}
-                  <button title="Editar" onClick={() => { setEditing(t); setForm({ unidad_id: t.unidad_id, proveedor_id: t.proveedor_id || '', titulo: t.titulo, descripcion: t.descripcion || '', a_cargo: t.a_cargo, monto: String(t.monto), fecha_aviso: t.fecha_aviso, fecha_realizado: t.fecha_realizado || '', notas: t.notas || '' }); setArchivo(null); setFotosForm(t.fotos || []); setModal(true); }} className="p-1.5 rounded text-teal-600 hover:bg-teal-50"><Pencil size={14} /></button>
+                  {!esEdificio(t) && (t.estado === 'realizado' || t.estado === 'observado') && <Button size="sm" variant="secondary" onClick={() => cambiarEstado(t, 'confirmado')}>Confirmar</Button>}
+                  {t.estado !== 'cerrado' && (saldo(t) <= 0.01 || Number(t.monto) === 0) && (t.estado === 'confirmado' || (esEdificio(t) && t.estado === 'realizado')) && <Button size="sm" onClick={() => cambiarEstado(t, 'cerrado')}>Cerrar</Button>}
+                  <button title="Editar" onClick={() => { setEditing(t); setForm({ ambito: esEdificio(t) ? 'edificio' : 'unidad', unidad_id: t.unidad_id || '', proveedor_id: t.proveedor_id || '', titulo: t.titulo, descripcion: t.descripcion || '', a_cargo: t.a_cargo, monto: String(t.monto), fecha_aviso: t.fecha_aviso, fecha_realizado: t.fecha_realizado || '', notas: t.notas || '' }); setArchivo(null); setFotosForm(t.fotos || []); setModal(true); }} className="p-1.5 rounded text-teal-600 hover:bg-teal-50"><Pencil size={14} /></button>
                   <button onClick={() => setBorrar(t)} className="p-1.5 rounded text-red-400 hover:bg-red-50"><Trash2 size={14} /></button>
                 </div></Td>
               </tr>
@@ -222,18 +260,29 @@ export function TrabajosUnidades() {
         </Card>
       )}
 
-      <Modal open={modal} onClose={() => setModal(false)} title={editing ? `Editar trabajo #${editing.numero}` : 'Nuevo trabajo en unidad'} size="lg">
+      <Modal open={modal} onClose={() => setModal(false)} title={editing ? `Editar trabajo #${editing.numero}` : 'Nuevo trabajo'} size="lg">
         <div className="grid grid-cols-2 gap-4">
-          <Select label="Unidad" value={form.unidad_id} onChange={(v) => setForm({ ...form, unidad_id: v })} placeholder="— Elegir —" options={unidades.map((u) => ({ value: u.id, label: uLabel(u) }))} required />
+          <div className="col-span-2">
+            <span className="block text-sm font-medium text-slate-600 mb-1.5">¿Dónde es el trabajo?</span>
+            <div className="grid grid-cols-2 gap-2">
+              {([['unidad', 'En una unidad', 'Lo ve sólo el propietario de esa unidad, que lo confirma desde la app.'], ['edificio', 'Del edificio', 'Partes comunes: lo ven todos los vecinos del consorcio.']] as const).map(([k, titulo, texto]) => (
+                <button key={k} type="button" onClick={() => setForm({ ...form, ambito: k })} className={`text-left rounded-lg border px-3 py-2 ${form.ambito === k ? 'border-teal-500 bg-teal-50 ring-1 ring-teal-500' : 'border-slate-200 hover:bg-slate-50'}`}>
+                  <span className="block text-sm font-semibold text-slate-800">{titulo}</span><span className="block text-xs text-slate-500">{texto}</span>
+                </button>))}
+            </div>
+          </div>
+          {form.ambito === 'unidad' && <Select label="Unidad" value={form.unidad_id} onChange={(v) => setForm({ ...form, unidad_id: v })} placeholder="— Elegir —" options={unidades.map((u) => ({ value: u.id, label: uLabel(u) }))} required />}
           <Select label="Proveedor / quien lo hace" value={form.proveedor_id} onChange={(v) => setForm({ ...form, proveedor_id: v })} placeholder="— Sin proveedor —" options={proveedores.map((p) => ({ value: p.id, label: p.nombre }))} />
           <div className="col-span-2"><Input label="Trabajo" value={form.titulo} onChange={(v) => setForm({ ...form, titulo: v })} placeholder="Cambio de flexible y canilla en cocina" required /></div>
-          <div className="col-span-2"><Textarea label="Detalle (lo ve el propietario)" value={form.descripcion} onChange={(v) => setForm({ ...form, descripcion: v })} rows={3} /></div>
-          <Select label="A cargo de" value={form.a_cargo} onChange={(v) => setForm({ ...form, a_cargo: v })} options={Object.entries(A_CARGO).map(([value, label]) => ({ value, label }))} />
-          <Input label="Importe a cargo del propietario ($)" type="number" step="0.01" value={form.monto} onChange={(v) => setForm({ ...form, monto: v })} />
+          <div className="col-span-2"><Textarea label={form.ambito === 'edificio' ? 'Detalle (lo ven todos los vecinos)' : 'Detalle (lo ve el propietario)'} value={form.descripcion} onChange={(v) => setForm({ ...form, descripcion: v })} rows={3} /></div>
+          {form.ambito === 'unidad' && <>
+            <Select label="A cargo de" value={form.a_cargo} onChange={(v) => setForm({ ...form, a_cargo: v })} options={Object.entries(A_CARGO).map(([value, label]) => ({ value, label }))} />
+            <Input label="Importe a cargo del propietario ($)" type="number" step="0.01" value={form.monto} onChange={(v) => setForm({ ...form, monto: v })} />
+          </>}
           <Input label="Fecha de aviso" type="date" value={form.fecha_aviso} onChange={(v) => setForm({ ...form, fecha_aviso: v })} />
           <Input label="Fecha de realización (si ya se hizo)" type="date" value={form.fecha_realizado} onChange={(v) => setForm({ ...form, fecha_realizado: v })} />
-          <div className="col-span-2"><Input label="Notas internas (no las ve el propietario)" value={form.notas} onChange={(v) => setForm({ ...form, notas: v })} /></div>
-          <div className="col-span-2"><span className="text-xs font-medium text-slate-500 block mb-1">Fotos del trabajo (el propietario las ve en la app y en el mail del aviso)</span>
+          <div className="col-span-2"><Input label="Notas internas (no las ven los vecinos)" value={form.notas} onChange={(v) => setForm({ ...form, notas: v })} /></div>
+          <div className="col-span-2"><span className="text-xs font-medium text-slate-500 block mb-1">Fotos del trabajo (se ven en la app y en el mail del aviso)</span>
             <Fotos carpeta={`trabajos/${consorcio.id}/${editing?.id || 'nuevos'}`} fotos={fotosForm} onChange={setFotosForm} enFormulario /></div>
           <label className="col-span-2 text-sm text-slate-600"><span className="text-xs font-medium text-slate-500 block mb-1">Presupuesto o factura (un archivo, PDF o imagen)</span><span className="inline-flex items-center gap-1.5 border border-slate-200 rounded-lg px-3 py-2 cursor-pointer hover:bg-slate-50 text-xs"><Upload size={13} /> {archivo ? archivo.name : editing?.archivo_path ? 'Reemplazar archivo' : 'Elegir archivo'}<input type="file" accept="application/pdf,image/*" className="hidden" onChange={(e) => setArchivo(e.target.files?.[0] || null)} /></span></label>
         </div>
@@ -256,7 +305,7 @@ export function TrabajosUnidades() {
 
       <Modal open={!!detalle} onClose={() => setDetalle(null)} title={detalle ? `#${detalle.numero} · ${detalle.titulo}` : ''}>
         {detalle && <div className="text-sm space-y-2">
-          <p className="text-slate-500">{uLabel(detalle.unidades)}</p>
+          <p className="text-slate-500">{esEdificio(detalle) ? 'Trabajo del edificio · lo ven todos los vecinos' : uLabel(detalle.unidades)}</p>
           {detalle.descripcion && <p className="whitespace-pre-wrap bg-slate-50 rounded-lg p-3">{detalle.descripcion}</p>}
           <div className="grid grid-cols-2 gap-2 text-slate-600">
             <div>A cargo de: <b>{A_CARGO[detalle.a_cargo]}</b></div><div>Importe: <b>{fmtMoney(Number(detalle.monto))}</b></div>
@@ -267,7 +316,7 @@ export function TrabajosUnidades() {
           {detalle.observacion_propietario && <p className="text-red-600 bg-red-50 rounded-lg p-3">Observación del propietario: {detalle.observacion_propietario}</p>}
           {detalle.archivo_path && <a href={url(detalle.archivo_path)} target="_blank" rel="noopener" className="inline-flex items-center gap-1 text-teal-600 font-medium"><ExternalLink size={13} /> Ver archivo adjunto</a>}
           <div className="pt-2 border-t border-slate-100">
-            <p className="font-semibold text-slate-700 mb-1">Fotos <span className="font-normal text-xs text-slate-400">(el propietario las ve en la app)</span></p>
+            <p className="font-semibold text-slate-700 mb-1">Fotos <span className="font-normal text-xs text-slate-400">(se ven en la app)</span></p>
             <Fotos carpeta={`trabajos/${detalle.consorcio_id}/${detalle.id}`} fotos={detalle.fotos || []} onChange={async (fotos) => {
               const { error } = await supabase.from('trabajos_unidad').update({ fotos }).eq('id', detalle.id);
               if (!error) { setDetalle({ ...detalle, fotos }); load(); }

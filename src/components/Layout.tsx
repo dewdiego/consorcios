@@ -5,6 +5,7 @@ import {
   Truck, Users, Vote, WalletCards, Wrench, Zap, Hammer, CalendarCheck, Gavel, ShieldAlert, UserCheck, Video
 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
+import { supabase } from '@/lib/supabase';
 import { LogoMarca, LogoNombre } from '@/components/Logo';
 import { alCambiarVista, puedeElegirVista, vistaGuardada, VERSION } from '@/lib/config';
 
@@ -58,8 +59,8 @@ const NAV: NavEntry[] = [
   { label: 'Reclamos', icon: <Wrench size={17} />, key: 'reclamos', porConsorcio: true },
   { label: 'Compras', icon: <ShoppingCart size={17} />, key: 'compras', porConsorcio: true },
   { label: 'Unidades', icon: <Home size={17} />, key: 'unidades', porConsorcio: true },
-  { label: 'Mantenimientos', icon: <Wrench size={17} />, key: 'mantenimientos', porConsorcio: true },
-  { label: 'Trabajos en unidades', icon: <Hammer size={17} />, key: 'trabajos', porConsorcio: true },
+  { label: 'Controles y vencimientos', icon: <Wrench size={17} />, key: 'mantenimientos', porConsorcio: true },
+  { label: 'Trabajos', icon: <Hammer size={17} />, key: 'trabajos', porConsorcio: true },
   { label: 'Expensas', icon: <Receipt size={17} />, porConsorcio: true, children: [
     { key: 'exp_liquidaciones', label: 'Liquidaciones' },
     { key: 'exp_cobranzas', label: 'Cobranzas' },
@@ -121,8 +122,8 @@ const NAV_AMEL: NavEntry[] = [
   ] },
   { label: 'Mantenimiento', icon: <Wrench size={17} />, porConsorcio: true, children: [
     { key: 'reclamos', label: 'Reclamos' },
-    { key: 'mantenimientos', label: 'Mantenimientos' },
-    { key: 'trabajos', label: 'Trabajos en unidades' },
+    { key: 'mantenimientos', label: 'Controles y vencimientos' },
+    { key: 'trabajos', label: 'Trabajos' },
   ] },
   { label: 'Convivencia', icon: <CalendarCheck size={17} />, porConsorcio: true, children: [
     { key: 'amenities', label: 'Amenities y reservas' },
@@ -160,7 +161,7 @@ export const PAGE_TITLES: Record<PageKey, string> = {
   tablero: 'Tablero de control', acciones_masivas: 'Acciones masivas',
   prov_listado: 'Proveedores', prov_movimientos: 'Movimientos históricos', prov_documentos: 'Certificación de proveedores', prov_facturas: 'Facturas recibidas',
   reportes: 'Reportes', noticias: 'Noticias', consultas: 'Consultas', reclamos: 'Reclamos', compras: 'Compras',
-  unidades: 'Unidades', mantenimientos: 'Mantenimientos y controles', trabajos: 'Trabajos en unidades',
+  unidades: 'Unidades', mantenimientos: 'Controles y vencimientos', trabajos: 'Trabajos',
   solicitudes: 'Pedidos de acceso', conciliar: 'Conciliación con extracto', exp_cobranzas: 'Cobranzas', exp_ajustes: 'Ajustes por unidad', juicios: 'Juicios', infracciones: 'Infracciones', amenities: 'Amenities y reservas', reuniones: 'Reuniones', invitados: 'Invitados y accesos',
   exp_liquidaciones: 'Expensas · Liquidaciones', exp_gastos: 'Gastos pendientes', exp_provisiones: 'Provisiones',
   exp_ordenes_pago: 'Pago a proveedores', exp_cheques: 'Gestión de cheques', exp_planes: 'Planes de pago',
@@ -182,6 +183,14 @@ export function Layout({ page, onNavigate, children }: { page: PageKey; onNaviga
     setExpanded((prev) => (prev.includes(label) ? prev.filter((l) => l !== label) : [...prev, label]));
 
   const go = (p: PageKey) => { onNavigate(p); setSidebarOpen(false); };
+  // Notificaciones sin leer (lo que hacen los vecinos desde el portal): se revisa al cambiar de pantalla y cada minuto
+  const [sinLeer, setSinLeer] = useState(0);
+  useEffect(() => {
+    let vivo = true;
+    const contar = async () => { const { count } = await supabase.from('notificaciones').select('id', { count: 'exact', head: true }).eq('leida', false); if (vivo) setSinLeer(count || 0); };
+    contar(); const t = setInterval(contar, 60000);
+    return () => { vivo = false; clearInterval(t); };
+  }, [page, administracionId]);
   // Por defecto la vista agrupada; la clásica sólo si el usuario está habilitado y la eligió en Configuración
   const [, redibujar] = useState(0);
   useEffect(() => alCambiarVista(() => redibujar((n) => n + 1)), []);
@@ -260,8 +269,9 @@ export function Layout({ page, onNavigate, children }: { page: PageKey; onNaviga
               </select>
             </div>
             <div className="hidden sm:block flex-1" />
-            <button onClick={() => go('notificaciones')} className={`p-2 rounded-full shrink-0 ${hb}`} title="Notificaciones">
+            <button onClick={() => go('notificaciones')} className={`relative p-2 rounded-full shrink-0 ${hb}`} title={sinLeer ? `${sinLeer} notificación(es) sin leer` : 'Notificaciones'}>
               <Bell size={18} />
+              {sinLeer > 0 && <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-red-500 text-white text-[10px] font-bold leading-[18px] text-center">{sinLeer > 99 ? '99+' : sinLeer}</span>}
             </button>
             {superadmin && (
               <select value={verTodo ? '' : administracionId || ''} onChange={(e) => cambiarAdministracion(e.target.value || null)} title="Trabajar como administración"

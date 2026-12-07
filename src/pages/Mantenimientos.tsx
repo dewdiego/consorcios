@@ -87,7 +87,7 @@ export function Mantenimientos() {
 
   return (
     <div>
-      <PageHeader title={`Mantenimientos y controles · ${consorcio.nombre}`} subtitle="Controles obligatorios con vencimiento (ascensores, matafuegos, tanques, fumigación)"
+      <PageHeader title={`Controles y vencimientos · ${consorcio.nombre}`} subtitle="Controles obligatorios con vencimiento (ascensores, matafuegos, tanques, fumigación). Los arreglos y obras del edificio se cargan en Trabajos."
         action={<div className="flex gap-2">
           <Button variant="secondary" onClick={() => setTiposModal(true)}><Settings2 size={15} /> Tipos</Button>
           <Button onClick={() => { setFotosForm([]); setModal(true); }}><Plus size={16} /> Nuevo</Button>

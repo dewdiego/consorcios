@@ -84,13 +84,38 @@ async function proveedorDe(sb: ReturnType<typeof createClient>, email: string) {
     documentos: docs || [] };
 }
 
+/**
+ * Aviso a la administración de algo que hizo un vecino o un proveedor (observó un trabajo, informó un pago, presentó un descargo…):
+ * queda en Notificaciones del panel y además les llega por mail a los administradores de esa administración.
+ * El mail es un extra: si falla, la acción del vecino igual queda registrada.
+ */
+async function avisarAdministracion(sb: ReturnType<typeof createClient>, n: { tipo: string; titulo: string; detalle?: string | null; administracion_id?: string | null }) {
+  await sb.from('notificaciones').insert(n);
+  const KEY = Deno.env.get('RESEND_API_KEY'), FROM = Deno.env.get('RESEND_FROM');
+  if (!KEY || !FROM) return;
+  try {
+    const q = sb.from('usuarios').select('email').eq('activo', true).eq('rol', 'admin');
+    const { data: us } = await (n.administracion_id ? q.eq('administracion_id', n.administracion_id) : q.is('administracion_id', null));
+    const mails = [...new Set(((us as { email: string }[] | null) || []).map((u) => (u.email || '').trim().toLowerCase()).filter((m) => m.includes('@')))];
+    const esc = (t: string) => t.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
+    const panel = Deno.env.get('APP_URL') || 'https://admconsorcios.gestionintegra.com.ar';
+    const html = `<div style="font-family:Arial,sans-serif;font-size:14px;color:#1c2a44;max-width:560px">
+      <p style="font-size:16px;margin:0 0 8px"><b>${esc(n.titulo)}</b></p>
+      ${n.detalle ? `<p style="white-space:pre-wrap;background:#f8fafc;padding:10px;border-radius:8px;margin:0 0 14px">${esc(n.detalle)}</p>` : ''}
+      <a href="${panel}" style="display:inline-block;background:#1f6fd0;color:#fff;padding:9px 16px;border-radius:8px;text-decoration:none">Abrir el panel</a>
+      <p style="color:#64748b;font-size:12px;margin-top:16px">Aviso automático de Gestión Íntegra: lo generó un vecino o un proveedor desde el portal. También está en Notificaciones (la campana del panel).</p></div>`;
+    await Promise.all(mails.map((to) => fetch('https://api.resend.com/emails', { method: 'POST', headers: { Authorization: `Bearer ${KEY}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from: FROM, to, subject: n.titulo, html }) }).catch(() => null)));
+  } catch { /* el mail es un extra */ }
+}
+
 /** Todo lo que ve un vecino en el portal: unidades con su última expensa, comunicados, info útil. */
 async function datosDe(sb: ReturnType<typeof createClient>, email: string) {
     const [us, recibos, proveedor] = await Promise.all([unidadesDe(sb, email), recibosDe(sb, email), proveedorDe(sb, email)]);
     if (us.length === 0) {
       // Empleado o proveedor sin unidad a su nombre: entra sólo a lo suyo
       if (!recibos.length && !proveedor) return { error: 'Tu mail ya no figura en ninguna unidad.' };
-      return { email, unidades: [], comunicados: [], dispositivos: 0, administracion: null, info: [], telefonos: [], trabajos: [], mantenimientos: [], informados: [], amenities: [], ocupacion: [], reservas: [], infracciones: [], reuniones: [], recibos, proveedor };
+      return { email, unidades: [], comunicados: [], dispositivos: 0, administracion: null, info: [], telefonos: [], trabajos: [], trabajos_edificio: [], mantenimientos: [], informados: [], amenities: [], ocupacion: [], reservas: [], infracciones: [], reuniones: [], recibos, proveedor };
     }
     const consorcioIds = [...new Set(us.map((u) => u.consorcio_id))];
     // Administraciones de esos consorcios: lo "general" (sin consorcio) se filtra por ellas, para no mezclar administradoras
@@ -120,7 +145,7 @@ async function datosDe(sb: ReturnType<typeof createClient>, email: string) {
 
     // Todas las consultas salen juntas (antes iban una detrás de otra y el portal tardaba varios segundos en abrir)
     const [{ ultimaPorConsorcio, confs, cupones, gastos }, { data: pagos }, { data: comunicados }, { data: subs }, { data: adm }, { data: info }, { data: tels }, { data: trabs },
-      { data: informados }, { data: amen }, { data: resv }, { data: infr }, { data: reun }, { data: mants }] = await Promise.all([
+      { data: informados }, { data: amen }, { data: resv }, { data: infr }, { data: reun }, { data: mants }, { data: trabsEdif }] = await Promise.all([
       expensas(),
       sb.from('pagos').select('unidad_id, fecha, monto, metodo').in('unidad_id', uIds).order('fecha', { ascending: false }).limit(30),
       sb.from('comunicados').select('id, titulo, contenido, tipo, fecha_publicacion, consorcio_id, adjunto_path, consorcios(nombre)')
@@ -141,6 +166,8 @@ async function datosDe(sb: ReturnType<typeof createClient>, email: string) {
       sb.from('reuniones').select('id, consorcio_id, titulo, descripcion, fecha, hora, plataforma, link').in('consorcio_id', consorcioIds).gte('fecha', hoy).not('notificada_at', 'is', null).order('fecha'),
       // Mantenimientos y controles del edificio (ascensores, matafuegos, obras en curso): los ven todos los vecinos del consorcio
       sb.from('mantenimientos').select('id, consorcio_id, descripcion, ultimo_mnt, vencimiento, recurrente, fotos, mantenimiento_tipos(nombre), proveedores(nombre)').in('consorcio_id', consorcioIds).order('vencimiento'),
+      // Trabajos del edificio (sin unidad): los ven todos los vecinos del consorcio mientras no estén cerrados
+      sb.from('trabajos_unidad').select('id, consorcio_id, numero, titulo, descripcion, fecha_aviso, fecha_realizado, estado, fotos, proveedores(nombre)').in('consorcio_id', consorcioIds).is('unidad_id', null).neq('estado', 'cerrado').order('numero', { ascending: false }),
     ]);
 
     const gastosDe = (liqId: string) => (gastos || []).filter((g) => g.liquidacion_id === liqId).map((g) => ({
@@ -185,6 +212,10 @@ async function datosDe(sb: ReturnType<typeof createClient>, email: string) {
     });
     const nombreCons = (id: string) => us.find((u) => u.consorcio_id === id)?.consorcios?.nombre || '';
     const ufDe = (id: string) => { const u = us.find((x) => x.id === id); return u ? `UF ${u.uf} · ${u.depto}` : ''; };
+    const trabajos_edificio = (trabsEdif || []).map((t) => ({
+      id: t.id, consorcio: nombreCons(t.consorcio_id), titulo: t.titulo, descripcion: t.descripcion, fecha_aviso: t.fecha_aviso, fecha_realizado: t.fecha_realizado, estado: t.estado,
+      proveedor: (t.proveedores as unknown as { nombre: string } | null)?.nombre || null, fotos: fotosUrl(t.fotos),
+    }));
     const mantenimientos = (mants || []).map((m) => ({
       id: m.id, consorcio: nombreCons(m.consorcio_id), tipo: (m.mantenimiento_tipos as unknown as { nombre: string } | null)?.nombre || null, descripcion: m.descripcion,
       proveedor: (m.proveedores as unknown as { nombre: string } | null)?.nombre || null, ultimo_mnt: m.ultimo_mnt, vencimiento: m.vencimiento, recurrente: m.recurrente, fotos: fotosUrl(m.fotos),
@@ -192,7 +223,7 @@ async function datosDe(sb: ReturnType<typeof createClient>, email: string) {
     // De las reservas ajenas sólo se informa que el turno está ocupado (sin datos de quién)
     const ocupacion = (resv || []).map((r) => ({ amenity_id: r.amenity_id, fecha: r.fecha, desde: r.desde }));
     const misReservas = (resv || []).filter((r) => uIds.includes(r.unidad_id)).map((r) => ({ ...r, unidad: ufDe(r.unidad_id) }));
-    return { email, unidades, comunicados: coms, dispositivos: (subs || []).length, administracion: adm, info: (info || []).map(conNombre), telefonos: (tels || []).map(conNombre), trabajos, mantenimientos,
+    return { email, unidades, comunicados: coms, dispositivos: (subs || []).length, administracion: adm, info: (info || []).map(conNombre), telefonos: (tels || []).map(conNombre), trabajos, trabajos_edificio, mantenimientos,
       informados: (informados || []).map((p) => ({ ...p, unidad: ufDe(p.unidad_id) })),
       amenities: (amen || []).map((a) => ({ ...a, consorcio: nombreCons(a.consorcio_id) })), ocupacion, reservas: misReservas,
       infracciones: (infr || []).map((i) => ({ ...i, unidad: ufDe(i.unidad_id) })),
@@ -237,7 +268,7 @@ Deno.serve(async (req) => {
       if ((total || 0) >= 200) return json({ ok: false, error: 'Hay demasiados pedidos pendientes. Comunicate con la administración.' });
       const { error } = await sb.from('solicitudes_acceso').insert({ consorcio_id: cons.id, email, nombre, comentario });
       if (error) return json({ ok: false, error: error.message });
-      await sb.from('notificaciones').insert({ tipo: 'info', titulo: `Pedido de acceso al portal · ${cons.nombre}`, detalle: `${nombre} (${email}) · ${comentario}. Aprobalo en Comunicación → Pedidos de acceso.`, administracion_id: cons.administracion_id || null });
+      await avisarAdministracion(sb, { tipo: 'info', titulo: `Pedido de acceso al portal · ${cons.nombre}`, detalle: `${nombre} (${email}) · ${comentario}. Aprobalo en Comunicación → Pedidos de acceso.`, administracion_id: cons.administracion_id || null });
     }
     return json({ ok: true, consorcio: cons.nombre });
   }
@@ -275,7 +306,7 @@ Deno.serve(async (req) => {
       ? { estado: 'confirmado', confirmado_at: new Date().toISOString(), confirmado_por: email, observacion_propietario: obs || null }
       : { estado: 'observado', observacion_propietario: obs }).eq('id', id);
     if (error) return json({ error: error.message }, 500);
-    await sb.from('notificaciones').insert({ tipo: ok ? 'info' : 'alerta', titulo: `${ok ? 'Trabajo confirmado' : 'Trabajo observado'} · UF ${un?.uf} ${un?.depto} · ${un?.consorcios?.nombre || ''}`, detalle: `${t.titulo}${obs ? ` — "${obs}"` : ''} (${email})`, administracion_id: un?.consorcios?.administracion_id || null });
+    await avisarAdministracion(sb, { tipo: ok ? 'info' : 'alerta', titulo: `${ok ? 'Trabajo confirmado' : 'Trabajo observado'} · UF ${un?.uf} ${un?.depto} · ${un?.consorcios?.nombre || ''}`, detalle: `${t.titulo}${obs ? ` — "${obs}"` : ''} (${email})`, administracion_id: un?.consorcios?.administracion_id || null });
     return json({ ok: true });
   }
 
@@ -303,7 +334,7 @@ Deno.serve(async (req) => {
     const { data: cup } = liq ? await sb.from('cupones').select('id').eq('liquidacion_id', liq.id).eq('unidad_id', u.id).maybeSingle() : { data: null };
     const { error } = await sb.from('pagos_informados').insert({ consorcio_id: u.consorcio_id, unidad_id: u.id, cupon_id: cup?.id || null, fecha, monto, metodo, referencia: String(body.referencia || '').trim().slice(0, 120) || null, archivo_path, email });
     if (error) return json({ error: error.message }, 500);
-    await sb.from('notificaciones').insert({ tipo: 'info', titulo: `Pago informado · UF ${u.uf} ${u.depto} · ${u.consorcios?.nombre || ''}`, detalle: `$ ${monto.toLocaleString('es-AR')} el ${fecha.split('-').reverse().join('/')} (${email}). Revisalo en Expensas → Cobranzas.`, administracion_id: u.consorcios?.administracion_id || null });
+    await avisarAdministracion(sb, { tipo: 'info', titulo: `Pago informado · UF ${u.uf} ${u.depto} · ${u.consorcios?.nombre || ''}`, detalle: `$ ${monto.toLocaleString('es-AR')} el ${fecha.split('-').reverse().join('/')} (${email}). Revisalo en Expensas → Cobranzas.`, administracion_id: u.consorcios?.administracion_id || null });
     return json({ ok: true });
   }
 
@@ -361,7 +392,7 @@ Deno.serve(async (req) => {
     if (i.vence_descargo && i.vence_descargo < new Date(Date.now() - 3 * 3600 * 1000).toISOString().slice(0, 10)) return json({ error: 'El plazo para el descargo ya venció.' }, 400);
     const { error } = await sb.from('infracciones').update({ estado: 'en_revision', descargo: texto, descargo_at: new Date().toISOString(), descargo_por: email }).eq('id', i.id);
     if (error) return json({ error: error.message }, 500);
-    await sb.from('notificaciones').insert({ tipo: 'alerta', titulo: `Descargo presentado · UF ${un?.uf} ${un?.depto} · ${un?.consorcios?.nombre || ''}`, detalle: `${i.descripcion} — "${texto.slice(0, 200)}"`, administracion_id: un?.consorcios?.administracion_id || null });
+    await avisarAdministracion(sb, { tipo: 'alerta', titulo: `Descargo presentado · UF ${un?.uf} ${un?.depto} · ${un?.consorcios?.nombre || ''}`, detalle: `${i.descripcion} — "${texto.slice(0, 200)}"`, administracion_id: un?.consorcios?.administracion_id || null });
     return json({ ok: true });
   }
 
@@ -380,7 +411,7 @@ Deno.serve(async (req) => {
     if (!up.path) return json({ error: 'Adjuntá la factura (foto o PDF).' }, 400);
     const { error } = await sb.from('proveedor_facturas').insert({ proveedor_id: prov.id, consorcio_id: cons.id, fecha, monto, tipo_comprobante: String(body.tipo || 'Factura C').slice(0, 30), comprobante: String(body.numero || '').trim().slice(0, 30) || null, descripcion: String(body.descripcion || '').trim().slice(0, 300) || null, archivo_path: up.path, email });
     if (error) return json({ error: error.message }, 500);
-    await sb.from('notificaciones').insert({ tipo: 'info', titulo: `Factura de proveedor · ${prov.nombre} · ${cons.nombre}`, detalle: `$ ${monto.toLocaleString('es-AR')}. Revisala en Proveedores y pagos → Facturas recibidas.`, administracion_id: cons.administracion_id || null });
+    await avisarAdministracion(sb, { tipo: 'info', titulo: `Factura de proveedor · ${prov.nombre} · ${cons.nombre}`, detalle: `$ ${monto.toLocaleString('es-AR')}. Revisala en Proveedores y pagos → Facturas recibidas.`, administracion_id: cons.administracion_id || null });
     return json({ ok: true });
   }
 
@@ -394,7 +425,7 @@ Deno.serve(async (req) => {
     if (up.error || !up.path) return json({ error: up.error || 'Adjuntá el archivo.' }, 400);
     const { error } = await sb.from('proveedor_certificaciones').update({ archivo_url: sb.storage.from('archivos').getPublicUrl(up.path).data.publicUrl, validado: false, validado_por: null }).eq('id', c.id);
     if (error) return json({ error: error.message }, 500);
-    await sb.from('notificaciones').insert({ tipo: 'info', titulo: `Documentación de proveedor · ${prov.nombre}`, detalle: `Subió "${c.requerimiento}". Validala en Proveedores → Documentación.`, administracion_id: prov.administracion_id });
+    await avisarAdministracion(sb, { tipo: 'info', titulo: `Documentación de proveedor · ${prov.nombre}`, detalle: `Subió "${c.requerimiento}". Validala en Proveedores → Documentación.`, administracion_id: prov.administracion_id });
     return json({ ok: true });
   }
 
