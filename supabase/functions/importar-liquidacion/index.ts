@@ -148,11 +148,18 @@ tg = total general de gastos; td = total de la columna TOTAL de la planilla.`;
 
   // ---- Consulta 2: gastos + empleados ----
   const instrGastos = `${base}
-Tarea: todos los gastos del período y los empleados. Gastos (claves cortas): r = rubro del sistema, EXACTAMENTE uno de:
-${rubros.join(' | ')}; p = proveedor (nombre solo, sin CUIT ni domicilio, o null; en sueldos y cargas sociales siempre null);
+Tarea: todos los gastos del período y los empleados, EN EL MISMO ORDEN en que aparecen en el PDF.
+Gastos (claves cortas): r = rubro del sistema, EXACTAMENTE uno de:
+${rubros.join(' | ')}
+Elegí el rubro por el título numerado bajo el que está el gasto en el PDF (ej. "4 ABONO DE SERVICIOS"): si el sistema tiene un rubro
+con ese mismo nombre, usá ese; no lo cambies por otro parecido ni por lo que diga el concepto.
+p = proveedor (nombre solo, sin CUIT ni domicilio, o null; en sueldos y cargas sociales siempre null);
 cu = CUIT del proveedor o null; dom = domicilio del proveedor o null; tc = tipo de comprobante si lo dice ("Factura A", "Factura B",
 "Factura C", "Recibo", "Ticket") o null; nc = número de comprobante tal cual (ej. "00001-00026176") o null si no tiene o dice S/N o S/C;
-d = concepto breve (máx. 70 caracteres, sin repetir proveedor, CUIT, domicilio ni número de comprobante);
+d = concepto TAL CUAL figura, completo y sin resumir (hasta 300 caracteres), quitándole sólo el proveedor, el CUIT, el domicilio,
+el "Periodo ..." y el tipo y número de comprobante, que van en sus propios campos;
+pe = período que dice la línea ("Periodo Noviembre/2026" → "2026-11") o null si la línea no lo dice;
+ex = true si la línea está marcada EXTRAORDINARIO;
 c = categoría A/B/C/D según la columna donde está el importe; m = importe. Un ítem por cada comprobante/concepto, incluidos
 sueldos y cargas sociales (rubro de sueldos: un ítem por el neto de cada empleado y uno por cada aporte/contribución).
 Empleados: n = nombre, cu = CUIL o null, ca = cargo, cat = categoría o null, b = sueldo básico, ne = neto cobrado.`;
@@ -161,7 +168,8 @@ Empleados: n = nombre, cu = CUIL o null, ca = cargo, cat = categoría o null, b 
     properties: {
       g: { type: 'array', items: { type: 'object', properties: {
         r: { type: 'string' }, p: { type: ['string', 'null'] }, cu: { type: ['string', 'null'] }, dom: { type: ['string', 'null'] },
-        tc: { type: ['string', 'null'] }, nc: { type: ['string', 'null'] }, d: { type: 'string' }, c: { type: 'string', enum: ['A', 'B', 'C', 'D'] }, m: { type: 'number' },
+        tc: { type: ['string', 'null'] }, nc: { type: ['string', 'null'] }, d: { type: 'string' }, pe: { type: ['string', 'null'] }, ex: { type: 'boolean' },
+        c: { type: 'string', enum: ['A', 'B', 'C', 'D'] }, m: { type: 'number' },
       }, required: ['r', 'd', 'c', 'm'] } },
       e: { type: 'array', items: { type: 'object', properties: {
         n: { type: 'string' }, cu: { type: ['string', 'null'] }, ca: { type: 'string' }, cat: { type: ['string', 'null'] }, b: { type: 'number' }, ne: { type: 'number' },
@@ -311,10 +319,10 @@ fp = formas de pago: titular, banco, cuenta, cbu, alias, sucursal.`;
       monto_c: r2(totCat.C * (Number(x.c) || 0) / 100), monto_d: r2(totCat.D * (Number(x.dd) || 0) / 100),
       saldo_anterior: r2(x.s), pagos: r2(x.pg), intereses: r2(x.i), total: r2(x.t),
     }));
-    type G = { r: string; p: string | null; cu?: string | null; dom?: string | null; tc?: string | null; nc?: string | null; d: string; c: string; m: number };
+    type G = { r: string; p: string | null; cu?: string | null; dom?: string | null; tc?: string | null; nc?: string | null; d: string; pe?: string | null; ex?: boolean; c: string; m: number };
     type E = { n: string; cu: string | null; ca: string; cat: string | null; b: number; ne: number };
     const gastos = ((g.g as G[]) || []).map((x) => ({ rubro_pdf: x.r, rubro_sistema: x.r, proveedor: x.p || null, cuit_proveedor: x.cu || null, domicilio_proveedor: x.dom || null,
-      tipo_comprobante: x.tc || null, comprobante: x.nc || null, descripcion: x.d, categoria: x.c, monto: r2(x.m) }));
+      tipo_comprobante: x.tc || null, comprobante: x.nc || null, descripcion: x.d, periodo: /^\d{4}-\d{2}$/.test(x.pe || '') ? x.pe : null, extraordinario: !!x.ex, categoria: x.c, monto: r2(x.m) }));
     type L = { c: string; m: number };
     type S = { n: string; cu?: string | null; ca: string; cat?: string | null; pe?: string | null; fi?: string | null; viv?: boolean; h: L[]; de: L[]; br: number; td: number; ne: number };
     const lin = (ls: L[]) => (ls || []).map((l) => ({ concepto: String(l.c || ''), monto: r2(l.m) }));

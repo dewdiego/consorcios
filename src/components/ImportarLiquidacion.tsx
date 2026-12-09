@@ -24,7 +24,7 @@ type UnidadImp = {
 type Cfg = { nombre: string; direccion: string; cuit: string; vencimiento_1: string; vencimiento_2: string; recargo: string; interes: string; honorarios: string };
 type GastoImp = {
   rubro_pdf: string; rubro_sistema: string; proveedor?: string | null; cuit_proveedor?: string | null; domicilio_proveedor?: string | null;
-  descripcion: string; comprobante?: string | null; tipo_comprobante?: string | null; categoria: 'A' | 'B' | 'C' | 'D'; monto: number;
+  descripcion: string; comprobante?: string | null; tipo_comprobante?: string | null; periodo?: string | null; extraordinario?: boolean; categoria: 'A' | 'B' | 'C' | 'D'; monto: number;
 };
 type EmpleadoImp = { nombre: string; cuil?: string | null; cargo: string; categoria?: string | null; sueldo_basico: number; neto: number; fecha_ingreso?: string | null; vive_en_edificio?: boolean };
 type LineaRecibo = { concepto: string; monto: number };
@@ -216,7 +216,9 @@ export function ImportarLiquidacion({ open, onClose, consorcioId, onImportado }:
       const { data: rubros } = await supabase.from('rubros').select('*');
       const rubroId = (nombre: string) => {
         const lista = (rubros as Rubro[]) || [];
-        const exact = lista.find((r) => r.nombre.toLowerCase() === (nombre || '').toLowerCase());
+        // Se compara sin mayúsculas, acentos ni el número de categoría ("4 ABONO DE SERVICIOS" = "Abono de servicios")
+        const norm = (t: string) => (t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/^\s*\d+[.\s-]*/, '').replace(/\s+/g, ' ').trim();
+        const exact = lista.find((r) => norm(r.nombre) === norm(nombre));
         return exact?.id || lista.find((r) => r.nombre === 'Otros')?.id || null;
       };
 
@@ -242,13 +244,16 @@ export function ImportarLiquidacion({ open, onClose, consorcioId, onImportado }:
       liquidacionCreada = liq.id;
 
       // Gastos
-      const { error: gErr } = await supabase.from('gastos').insert(res.gastos.map((g) => ({
+      // created_at va de a un milisegundo para que la liquidación los liste en el mismo orden que el PDF
+      const ahora = Date.now();
+      const { error: gErr } = await supabase.from('gastos').insert(res.gastos.map((g, i) => ({
+        created_at: new Date(ahora + i).toISOString(), extraordinario: !!g.extraordinario,
         consorcio_id: cid, liquidacion_id: liq.id, proveedor_id: provId.get((g.proveedor || '').trim().toLowerCase()) || null,
         rubro_id: rubroId(g.rubro_sistema), descripcion: `${g.descripcion}`.slice(0, 500),
         categoria: g.categoria, monto: round2(g.monto),
         monto_a: g.categoria === 'A' ? round2(g.monto) : 0, monto_b: g.categoria === 'B' ? round2(g.monto) : 0,
         monto_c: g.categoria === 'C' ? round2(g.monto) : 0, monto_d: g.categoria === 'D' ? round2(g.monto) : 0,
-        fecha: ultimoDia, comprobante: g.comprobante || null, tipo_comprobante: g.tipo_comprobante || 'Otro', pagado: true, fecha_pago: ultimoDia, periodo_facturado: res.periodo,
+        fecha: ultimoDia, comprobante: g.comprobante || null, tipo_comprobante: g.tipo_comprobante || 'Otro', pagado: true, fecha_pago: ultimoDia, periodo_facturado: g.periodo || null,
       })));
       if (gErr) throw new Error(`Gastos: ${gErr.message}`);
       log.push(`${res.gastos.length} gastos por ${fmtMoney(totalGastos)}`);

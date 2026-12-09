@@ -40,7 +40,7 @@ type DatosImportados = {
 export async function imprimirResumenExpensas(liq: Liquidacion, consorcio: Consorcio, simulacion = false) {
   const [{ data: adm }, { data: gastos }, { data: cupones }, { data: rubros }, { data: unidades }, { data: cuentas }, { data: movs }, { data: anterior }, { data: ops }, { data: impagos }] = await Promise.all([
     supabase.from('administracion').select('*').limit(1).maybeSingle(),
-    supabase.from('gastos').select('*, proveedores(nombre, cuit), rubros(nombre, orden)').eq('liquidacion_id', liq.id).order('fecha'),
+    supabase.from('gastos').select('*, proveedores(nombre, cuit, direccion), rubros(nombre, orden)').eq('liquidacion_id', liq.id).order('fecha').order('created_at'),
     supabase.from('cupones').select('*, unidades(*)').eq('liquidacion_id', liq.id),
     supabase.from('rubros').select('*').order('orden'),
     supabase.from('unidades').select('*').eq('consorcio_id', liq.consorcio_id).eq('activo', true).order('uf'),
@@ -90,13 +90,24 @@ export async function imprimirResumenExpensas(liq: Liquidacion, consorcio: Conso
   const colsUsadas = COLS.filter((c) => tot[c.key] > 0.005);
   const totalGastos = round2(tot.a + tot.b + tot.c + tot.d);
 
-  // Gastos por rubro
-  const grupos = [...rs.map((r) => ({ nombre: r.nombre, items: gs.filter((g) => g.rubro_id === r.id) })), { nombre: 'Sin rubro', items: gs.filter((g) => !g.rubro_id) }].filter((x) => x.items.length);
-  const perTxt = (p: string) => (/^\d{4}-\d{2}$/.test(p) ? periodoLabel(p) : p);
-  const filaGasto = (g: Gasto) => `<tr><td>${escHtml(g.descripcion)}${g.proveedores?.nombre ? ` <span class="mut">· ${escHtml(g.proveedores.nombre)}${g.proveedores.cuit ? ` · CUIT ${escHtml(g.proveedores.cuit)}` : ''}</span>` : ''}${g.comprobante ? ` <span class="mut chico">· ${escHtml(g.tipo_comprobante || '')} ${escHtml(g.comprobante)}</span>` : ''}${g.periodo_facturado ? ` <span class="mut chico">· ${escHtml(perTxt(g.periodo_facturado))}</span>` : ''}</td>${colsUsadas.map((c) => `<td class="n">${Number(g[`monto_${c.key}` as keyof Gasto]) ? n(g[`monto_${c.key}` as keyof Gasto]) : ''}</td>`).join('')}<td class="n"><b>${n(g.monto)}</b></td></tr>`;
+  // Gastos por rubro, numerados como en el formato "Mis Expensas": figuran todos los rubros (el que no tuvo gastos dice "Sin movimientos")
+  // y cada uno cierra con "TOTAL CATEGORIA n", su porcentaje sobre el total y su importe.
+  const sinRubro = gs.filter((g) => !g.rubro_id || !rs.some((r) => r.id === g.rubro_id));
+  const grupos = [...rs.map((r) => ({ nombre: r.nombre, items: gs.filter((g) => g.rubro_id === r.id) })), ...(sinRubro.length ? [{ nombre: 'Sin rubro', items: sinRubro }] : [])];
+  const perTxt = (p: string) => (/^\d{4}-\d{2}$/.test(p) ? periodoLabel(p).replace(' ', '/') : p);
+  /** Renglón de un gasto: PROVEEDOR - CUIT - Domicilio - concepto - Periodo - comprobante. */
+  const textoGasto = (g: Gasto) => {
+    const pr = g.proveedores as { nombre?: string; cuit?: string | null; direccion?: string | null } | null | undefined;
+    const tipo = !g.tipo_comprobante || g.tipo_comprobante === 'Otro' ? 'Otros' : g.tipo_comprobante;
+    return [pr?.nombre, pr?.cuit ? `CUIT ${pr.cuit}` : '', pr?.direccion ? `Domicilio ${pr.direccion}` : '', g.descripcion,
+      g.periodo_facturado ? `Periodo ${perTxt(g.periodo_facturado)}` : '', `${tipo} Nº ${g.comprobante || 'S/N'}`].filter(Boolean).join(' - ');
+  };
+  const pctDe = (sub: number) => `${(totalGastos ? sub / totalGastos * 100 : 0).toFixed(2).replace('.', ',')}%`;
+  const subDe = (items: Gasto[]) => round2(items.reduce((x, g) => x + Number(g.monto), 0));
+  const filaGasto = (g: Gasto) => `<tr><td>${escHtml(textoGasto(g))}${g.extraordinario ? ' <b class="chico">EXTRAORDINARIO</b>' : ''}</td>${colsUsadas.map((c) => `<td class="n">${Number(g[`monto_${c.key}` as keyof Gasto]) ? n(g[`monto_${c.key}` as keyof Gasto]) : ''}</td>`).join('')}<td class="n"><b>${n(g.monto)}</b></td></tr>`;
   const tablaGastos = grupos.map((gr, i) => {
-    const sub = round2(gr.items.reduce((s, g) => s + Number(g.monto), 0));
-    return `<tr class="rubro"><td colspan="${colsUsadas.length + 2}">${i + 1}. ${escHtml(gr.nombre.toUpperCase())} <span class="chico">(${totalGastos ? (sub / totalGastos * 100).toFixed(1) : 0}%)</span></td></tr>${gr.items.map(filaGasto).join('')}<tr class="sub"><td class="n" colspan="${colsUsadas.length + 1}">Total ${escHtml(gr.nombre)}</td><td class="n">${n(sub)}</td></tr>`;
+    const sub = subDe(gr.items);
+    return `<tr class="rubro"><td colspan="${colsUsadas.length + 2}">${i + 1} ${escHtml(gr.nombre.toUpperCase())}</td></tr>${gr.items.length ? gr.items.map(filaGasto).join('') : `<tr><td class="mut">Sin movimientos</td>${colsUsadas.map(() => '<td></td>').join('')}<td class="n mut">${n(0)}</td></tr>`}<tr class="sub"><td>TOTAL CATEGORIA ${i + 1}${colsUsadas.length ? '' : ` &nbsp; ${pctDe(sub)}`}</td>${colsUsadas.length ? `<td class="n" colspan="${colsUsadas.length}">${pctDe(sub)}</td>` : ''}<td class="n">${n(sub)}</td></tr>`;
   }).join('');
 
   // Estado financiero del período (caja y bancos)
@@ -269,10 +280,11 @@ export async function imprimirResumenExpensas(liq: Liquidacion, consorcio: Conso
     const headG = ['RUBROS - CONCEPTO', ...colsUsadas.map((c) => c.titulo), 'TOTAL'];
     const bodyG: unknown[][] = [];
     grupos.forEach((gr, i) => {
-      const sub = round2(gr.items.reduce((x, g) => x + Number(g.monto), 0));
-      bodyG.push([{ content: `${i + 1}. ${gr.nombre.toUpperCase()}  (${totalGastos ? (sub / totalGastos * 100).toFixed(1) : 0}%)`, colSpan: headG.length, styles: { fontStyle: 'bold', fillColor: GRIS } }]);
-      for (const g of gr.items) bodyG.push([`${g.descripcion}${g.proveedores?.nombre ? ` · ${g.proveedores.nombre}${g.proveedores.cuit ? ` · CUIT ${g.proveedores.cuit}` : ''}` : ''}${g.comprobante ? ` · ${g.tipo_comprobante || ''} ${g.comprobante}` : ''}${g.periodo_facturado ? ` · ${perTxt(g.periodo_facturado)}` : ''}`, ...colsUsadas.map((c) => Number(g[`monto_${c.key}` as keyof Gasto]) ? dinero(g[`monto_${c.key}` as keyof Gasto]) : ''), { content: dinero(g.monto), styles: { fontStyle: 'bold', ...right } }]);
-      bodyG.push([{ content: `Total ${gr.nombre}`, colSpan: headG.length - 1, styles: { fontStyle: 'bold', halign: 'right' } }, { content: dinero(sub), styles: { fontStyle: 'bold', ...right } }]);
+      const sub = subDe(gr.items);
+      bodyG.push([{ content: `${i + 1} ${gr.nombre.toUpperCase()}`, colSpan: headG.length, styles: { fontStyle: 'bold', fillColor: GRIS } }]);
+      if (!gr.items.length) bodyG.push([{ content: 'Sin movimientos', styles: { textColor: [100, 116, 139] } }, ...colsUsadas.map(() => ''), { content: dinero(0), styles: { textColor: [100, 116, 139], ...right } }]);
+      for (const g of gr.items) bodyG.push([`${textoGasto(g)}${g.extraordinario ? '   EXTRAORDINARIO' : ''}`, ...colsUsadas.map((c) => Number(g[`monto_${c.key}` as keyof Gasto]) ? dinero(g[`monto_${c.key}` as keyof Gasto]) : ''), { content: dinero(g.monto), styles: { fontStyle: 'bold', ...right } }]);
+      bodyG.push([{ content: `TOTAL CATEGORIA ${i + 1}${colsUsadas.length ? '' : `   ${pctDe(sub)}`}`, styles: { fontStyle: 'bold' } }, ...(colsUsadas.length ? [{ content: pctDe(sub), colSpan: colsUsadas.length, styles: { fontStyle: 'bold', halign: 'right' } }] : []), { content: dinero(sub), styles: { fontStyle: 'bold', ...right } }]);
     });
     const colStyles: Record<number, { halign: 'right'; cellWidth?: number }> = {}; for (let i = 1; i < headG.length; i++) colStyles[i] = { halign: 'right', cellWidth: 30 };
     tabla({ head: [headG], body: bodyG as never, columnStyles: colStyles, headStyles: { fillColor: [226, 232, 240], textColor: [30, 41, 59], fontStyle: 'bold', fontSize: 7, halign: 'right' }, didParseCell: (d) => { if (d.section === 'head' && d.column.index === 0) d.cell.styles.halign = 'left'; } });

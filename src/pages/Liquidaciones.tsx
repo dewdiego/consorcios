@@ -414,7 +414,7 @@ function LiquidacionDetalle({ liq: liqInicial, usuario, onBack }: { liq: Liquida
       n++;
     }
     if (consorcio && Number(consorcio.honorarios_mensuales) > 0 && !gastos.some((g) => g.descripcion === `Honorarios administración ${liq.periodo}`)) {
-      const rubroAdm = rubros.find((r) => r.nombre.toLowerCase().includes('honorarios'));
+      const rubroAdm = rubros.find((r) => /honorarios|administraci/i.test(r.nombre));
       filas.push({
         consorcio_id: liq.consorcio_id, liquidacion_id: liq.id, proveedor_id: null,
         rubro_id: rubroAdm?.id || null, descripcion: `Honorarios administración ${liq.periodo}`,
