@@ -6,6 +6,16 @@ const url = SUPABASE_URL, key = SUPABASE_ANON_KEY;
 
 export const supabase = createClient(url, key);
 
+// "Ver como" (superadmin mirando como otro usuario): todo es sólo lectura. La base ya frena los guardados;
+// esto frena además las funciones del sistema (envíos de mail, altas de usuarios, lecturas con IA).
+export const AVISO_VER_COMO = 'Estás en "Ver como": es sólo lectura. Volvé a tu usuario para hacer cambios.';
+let enVerComo = false;
+export const setEnVerComo = (v: boolean) => { enVerComo = v; };
+export const estaEnVerComo = () => enVerComo;
+const invocar = supabase.functions.invoke.bind(supabase.functions);
+supabase.functions.invoke = (async (...args: Parameters<typeof invocar>) =>
+  enVerComo ? { data: null, error: new Error(AVISO_VER_COMO) } : invocar(...args)) as typeof invocar;
+
 // ==================== Tipos ====================
 
 export type Administracion = {

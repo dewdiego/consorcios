@@ -8,15 +8,89 @@
 --             VE: gastos, expensas, bancos, proveedores, cuentas corrientes.   NO VE: la comunicación con los vecinos.
 --   consulta  ve todo, no modifica nada
 -- El bloqueo está en la base: aunque alguien saltee la pantalla, no puede guardar lo que su perfil no permite.
+--
+-- Además: "Ver como" (sólo superadmin). Mientras está activo, la base lo trata como el perfil o el usuario elegido
+-- (ve lo mismo que él) y todo queda en sólo lectura.
 
 -- ==================== 1. Perfil nuevo ====================
 ALTER TABLE usuarios DROP CONSTRAINT IF EXISTS usuarios_rol_check;
 ALTER TABLE usuarios ADD CONSTRAINT usuarios_rol_check CHECK (rol IN ('admin', 'operador', 'consulta', 'contador'));
 
+-- ==================== 1b. "Ver como" (sólo superadmin) ====================
+-- Una fila por superadmin que está mirando como otro. Nadie la lee ni la escribe directo: sólo las funciones de abajo.
+CREATE TABLE IF NOT EXISTS ver_como_activo (
+  email text PRIMARY KEY,                                   -- el superadmin (en minúsculas)
+  usuario_id uuid REFERENCES usuarios(id) ON DELETE CASCADE, -- ver como este usuario…
+  rol text,                                                 -- …o como este perfil, en la administración que tenga elegida
+  desde timestamptz NOT NULL DEFAULT now(),
+  CHECK (usuario_id IS NOT NULL OR rol IS NOT NULL)
+);
+ALTER TABLE ver_como_activo ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON ver_como_activo FROM anon, authenticated;
+
+-- Como quién estoy mirando (sin filas = soy yo mismo)
+CREATE OR REPLACE FUNCTION _viendo() RETURNS TABLE (tipo text, rol text, administracion_id uuid, nombre text, email text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT CASE WHEN o.id IS NULL THEN 'rol' ELSE 'usuario' END, coalesce(o.rol, v.rol), coalesce(o.administracion_id, yo.administracion_id),
+         coalesce(o.nombre, yo.nombre), lower(coalesce(o.email, yo.email))
+  FROM ver_como_activo v
+  JOIN usuarios yo ON lower(yo.email) = v.email AND yo.activo AND yo.superadmin
+  LEFT JOIN usuarios o ON o.id = v.usuario_id AND o.activo
+  WHERE v.email = lower(coalesce(auth.jwt() ->> 'email', '')) AND (o.id IS NOT NULL OR v.rol IS NOT NULL)
+  LIMIT 1;
+$$;
+
+-- Empezar a ver como un usuario o un perfil; sin parámetros, volver a ser uno mismo
+CREATE OR REPLACE FUNCTION ver_como(p_usuario uuid DEFAULT NULL, p_rol text DEFAULT NULL) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE yo text := lower(coalesce(auth.jwt() ->> 'email', ''));
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM usuarios u WHERE lower(u.email) = yo AND u.activo AND u.superadmin) THEN
+    RAISE EXCEPTION 'Sólo un superadmin puede usar "Ver como"' USING ERRCODE = '42501';
+  END IF;
+  DELETE FROM ver_como_activo WHERE email = yo;
+  IF p_usuario IS NOT NULL THEN
+    INSERT INTO ver_como_activo (email, usuario_id) VALUES (yo, p_usuario);
+  ELSIF p_rol IS NOT NULL THEN
+    IF p_rol NOT IN ('admin', 'operador', 'consulta', 'contador') THEN RAISE EXCEPTION 'Perfil desconocido: %', p_rol; END IF;
+    INSERT INTO ver_como_activo (email, rol) VALUES (yo, p_rol);
+  END IF;
+END $$;
+
+-- Las funciones de contexto responden como el usuario que se está mirando
 CREATE OR REPLACE FUNCTION mi_rol() RETURNS text
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
-  SELECT u.rol FROM usuarios u WHERE lower(u.email) = lower(coalesce(auth.jwt() ->> 'email', '')) AND u.activo LIMIT 1;
+  SELECT coalesce((SELECT v.rol FROM _viendo() v),
+    (SELECT u.rol FROM usuarios u WHERE lower(u.email) = lower(coalesce(auth.jwt() ->> 'email', '')) AND u.activo LIMIT 1));
 $$;
+CREATE OR REPLACE FUNCTION mi_administracion() RETURNS uuid
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT coalesce((SELECT v.administracion_id FROM _viendo() v),
+    (SELECT u.administracion_id FROM usuarios u WHERE lower(u.email) = lower(coalesce(auth.jwt() ->> 'email', '')) AND u.activo LIMIT 1));
+$$;
+CREATE OR REPLACE FUNCTION es_superadmin() RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT NOT EXISTS (SELECT 1 FROM _viendo())
+    AND EXISTS (SELECT 1 FROM usuarios u WHERE lower(u.email) = lower(coalesce(auth.jwt() ->> 'email', '')) AND u.activo AND u.superadmin AND u.ver_todo);
+$$;
+CREATE OR REPLACE FUNCTION tiene_superadmin() RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT NOT EXISTS (SELECT 1 FROM _viendo())
+    AND EXISTS (SELECT 1 FROM usuarios u WHERE lower(u.email) = lower(coalesce(auth.jwt() ->> 'email', '')) AND u.activo AND u.superadmin);
+$$;
+
+-- Quién soy para la aplicación (ya resuelto el "ver como"). Devuelve NULL si el mail no es un usuario del panel.
+CREATE OR REPLACE FUNCTION mi_sesion() RETURNS jsonb
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT jsonb_build_object(
+    'nombre', coalesce(v.nombre, u.nombre), 'rol', coalesce(v.rol, u.rol), 'activo', u.activo,
+    'superadmin', u.superadmin AND v.rol IS NULL, 'superadmin_real', u.superadmin,
+    'administracion_id', coalesce(v.administracion_id, u.administracion_id), 'ver_todo', u.ver_todo,
+    'viendo', CASE WHEN v.rol IS NULL THEN NULL ELSE jsonb_build_object('tipo', v.tipo, 'nombre', v.nombre, 'email', v.email, 'rol', v.rol) END)
+  FROM usuarios u LEFT JOIN _viendo() v ON true
+  WHERE lower(u.email) = lower(coalesce(auth.jwt() ->> 'email', '')) LIMIT 1;
+$$;
+GRANT EXECUTE ON FUNCTION _viendo(), ver_como(uuid, text), mi_sesion() TO authenticated;
 
 -- ==================== 2. Parámetros de sueldos por administración ====================
 -- `parametros` queda como los valores por defecto del sistema; cada administración guarda sus propios valores acá.
@@ -47,7 +121,7 @@ $$;
 -- ==================== 3. Qué puede modificar y qué puede ver cada perfil ====================
 CREATE OR REPLACE FUNCTION puede_escribir(tabla text) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
-  SELECT CASE mi_rol()
+  SELECT NOT EXISTS (SELECT 1 FROM _viendo()) AND CASE mi_rol()      -- en "ver como" no se guarda nada
     WHEN 'admin' THEN (tabla <> 'parametros' OR es_superadmin())      -- los valores por defecto del sistema sólo los toca el superadmin
     WHEN 'operador' THEN tabla NOT IN ('parametros', 'usuarios')      -- no puede cambiarse el perfil ni crear usuarios
     WHEN 'contador' THEN tabla = ANY (ARRAY['empleados', 'sueldo_liquidaciones', 'convenio_escalas', 'parametros_adm', 'normativa_avisos_estado', 'cola_envios'])
@@ -68,6 +142,9 @@ CREATE OR REPLACE FUNCTION _solo_con_permiso() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
   IF coalesce(auth.role(), '') = 'authenticated' AND NOT puede_escribir(TG_TABLE_NAME) THEN
+    IF EXISTS (SELECT 1 FROM _viendo()) THEN
+      RAISE EXCEPTION 'Estás en "Ver como": es sólo lectura. Volvé a tu usuario para guardar cambios.' USING ERRCODE = '42501';
+    END IF;
     RAISE EXCEPTION 'Tu perfil (%) no permite modificar esto. Pedile el cambio a quien administra.',
       CASE coalesce(mi_rol(), '') WHEN 'contador' THEN 'contador' WHEN 'consulta' THEN 'solo consulta' WHEN 'admin' THEN 'administrador' WHEN 'operador' THEN 'operador' ELSE 'sin perfil' END
       USING ERRCODE = '42501';

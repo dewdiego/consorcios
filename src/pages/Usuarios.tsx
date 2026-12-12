@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Mail, Pencil, Plus, Trash2, Users as UsersIcon } from 'lucide-react';
-import { supabase, SUPABASE_URL, type Administracion, type Usuario } from '@/lib/supabase';
+import { supabase, SUPABASE_URL, estaEnVerComo, AVISO_VER_COMO, type Administracion, type Usuario } from '@/lib/supabase';
 import { useApp } from '@/context/AppContext';
 import { Badge, Button, Card, EmptyState, Input, Modal, PageHeader, Select, Spinner, Table, Td, Tabs } from '@/components/ui';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
@@ -46,6 +46,7 @@ export function Usuarios() {
 
   const llamar = async (body: Record<string, unknown>) => {
     const { data: { session } } = await supabase.auth.getSession();
+    if (estaEnVerComo()) throw new Error(AVISO_VER_COMO);
     const resp = await fetch(`${SUPABASE_URL}/functions/v1/admin-usuarios`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session?.access_token || ''}`, apikey: import.meta.env.VITE_SUPABASE_ANON_KEY as string },
       body: JSON.stringify({ ...body, redirect: window.location.origin }),

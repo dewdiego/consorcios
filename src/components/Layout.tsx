@@ -7,6 +7,7 @@ import {
 import { useApp } from '@/context/AppContext';
 import { supabase } from '@/lib/supabase';
 import { permisosDe, etiquetaRol } from '@/lib/permisos';
+import { BotonVerComo, FranjaVerComo } from '@/components/VerComo';
 import { LogoMarca, LogoNombre } from '@/components/Logo';
 import { alCambiarVista, puedeElegirVista, vistaGuardada, VERSION } from '@/lib/config';
 
@@ -176,7 +177,8 @@ export const PAGES_POR_CONSORCIO = new Set<PageKey>(
 );
 
 export function Layout({ page, onNavigate, children }: { page: PageKey; onNavigate: (p: PageKey) => void; children: ReactNode }) {
-  const { consorcios, consorcio, setConsorcioId, usuario, email, rol, cerrarSesion, superadmin, administraciones, administracionId, verTodo, cambiarAdministracion } = useApp();
+  const { consorcios, consorcio, setConsorcioId, usuario, email: emailReal, rol, cerrarSesion, superadmin, viendoComo, administraciones, administracionId, verTodo, cambiarAdministracion } = useApp();
+  const email = viendoComo?.email || emailReal;   // en "ver como", las preferencias de vista son las de esa persona
   const perm = permisosDe(rol);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [expanded, setExpanded] = useState<string[]>(() => NAV.filter((e) => e.children?.some((c) => c.key === page)).map((e) => e.label));
@@ -257,8 +259,9 @@ export function Layout({ page, onNavigate, children }: { page: PageKey; onNaviga
 
       {/* Main */}
       <div className="flex-1 min-w-0 flex flex-col">
+        <FranjaVerComo />
         {/* Topbar */}
-        <header className={`sticky top-0 z-20 shadow text-white ${amel ? 'bg-gradient-to-r from-[#173a7a] to-[#1f6fd0] border-b-2 border-[#2bb8b4]' : 'bg-gradient-to-r from-[#1b4a9e] via-[#1f6fd0] to-[#2bb8b4]'}`}>
+        <header className={`${viendoComo ? '' : 'sticky top-0 z-20'} shadow text-white ${amel ? 'bg-gradient-to-r from-[#173a7a] to-[#1f6fd0] border-b-2 border-[#2bb8b4]' : 'bg-gradient-to-r from-[#1b4a9e] via-[#1f6fd0] to-[#2bb8b4]'}`}>
           <div className="flex items-center gap-1.5 sm:gap-3 px-3 sm:px-4 py-2.5 overflow-hidden">
             <button className={`lg:hidden p-1.5 rounded shrink-0 ${hb}`} onClick={() => setSidebarOpen(true)}><Menu size={20} /></button>
             {/* Selector de consorcio activo (se achica en el celular) */}
@@ -284,6 +287,7 @@ export function Layout({ page, onNavigate, children }: { page: PageKey; onNaviga
                 {administraciones.map((a) => <option key={a.id} value={a.id}>{a.nombre}</option>)}
               </select>
             )}
+            <BotonVerComo className={`p-2 rounded-full shrink-0 ${hb}`} />
             <button onClick={() => go('config')} className={`p-2 rounded-full shrink-0 hidden sm:block ${hb}`} title="Configuración">
               <Settings size={18} />
             </button>

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { AlertTriangle, CheckCircle2, FileSearch, Upload } from 'lucide-react';
-import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY, type Rubro } from '@/lib/supabase';
+import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY, estaEnVerComo, AVISO_VER_COMO, type Rubro } from '@/lib/supabase';
 import { useApp } from '@/context/AppContext';
 import { Badge, Button, Input, Modal, Spinner, Table, Td, Tabs } from '@/components/ui';
 import { extraerTextoPdf } from '@/lib/pdfText';
@@ -87,6 +87,7 @@ export function ImportarLiquidacion({ open, onClose, consorcioId, onImportado }:
       setProgreso('Interpretando la liquidación (puede tardar hasta un minuto)…');
       // Llamada directa (la función responde en streaming para no superar el límite de 150 s de Supabase)
       const { data: { session } } = await supabase.auth.getSession();
+      if (estaEnVerComo()) throw new Error(AVISO_VER_COMO);
       const resp = await fetch(`${SUPABASE_URL}/functions/v1/importar-liquidacion`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${session?.access_token || SUPABASE_ANON_KEY}` },
