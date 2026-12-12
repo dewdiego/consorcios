@@ -295,7 +295,7 @@ export function Liquidaciones() {
 // ==================== Detalle de liquidación ====================
 
 function LiquidacionDetalle({ liq: liqInicial, usuario, onBack }: { liq: Liquidacion; usuario: string; onBack: () => void }) {
-  const { consorcio } = useApp();
+  const { consorcio, rol } = useApp();
   const [liq, setLiq] = useState(liqInicial);
   const [tab, setTab] = useState('gastos');
   const [gastos, setGastos] = useState<Gasto[]>([]);
@@ -534,7 +534,7 @@ function LiquidacionDetalle({ liq: liqInicial, usuario, onBack }: { liq: Liquida
         { key: 'gastos', label: 'Gastos', badge: gastos.length },
         { key: 'cupones', label: 'Cupones', badge: cupones.length },
         { key: 'cobranza', label: 'Cobranza', badge: pagos.length },
-        { key: 'envios', label: 'Envío por mail' },
+        ...(rol === 'contador' ? [] : [{ key: 'envios', label: 'Envío por mail' }]),   // el envío muestra los mails de los vecinos
       ]} />
 
       {loading ? <Spinner /> : tab === 'gastos' ? (

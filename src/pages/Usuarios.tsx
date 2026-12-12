@@ -5,6 +5,7 @@ import { useApp } from '@/context/AppContext';
 import { Badge, Button, Card, EmptyState, Input, Modal, PageHeader, Select, Spinner, Table, Td, Tabs } from '@/components/ui';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Ayuda } from '@/components/Ayuda';
+import { ROLES, etiquetaRol } from '@/lib/permisos';
 
 /*
   Usuarios y administraciones.
@@ -121,7 +122,7 @@ export function Usuarios() {
                 <tr key={u.id} className="hover:bg-slate-50">
                   <Td className="font-medium">{u.nombre}{u.superadmin && <Badge color="purple">superadmin</Badge>}</Td>
                   <Td className="text-slate-500">{u.email}{u.email.toLowerCase() === miEmail && <span className="text-xs text-teal-600 ml-1">(vos)</span>}</Td>
-                  <Td><Badge color={u.rol === 'admin' ? 'purple' : u.rol === 'operador' ? 'blue' : 'slate'}>{u.rol === 'admin' ? 'administrador' : u.rol === 'consulta' ? 'solo consulta' : u.rol}</Badge></Td>
+                  <Td><Badge color={u.rol === 'admin' ? 'purple' : u.rol === 'operador' ? 'blue' : u.rol === 'contador' ? 'teal' : 'slate'}>{etiquetaRol(u.rol).toLowerCase()}</Badge></Td>
                   {superadmin && <Td className="text-slate-500">{u.administracion?.nombre || nombreAdm(u.administracion_id)}</Td>}
                   <Td><Badge color={u.activo ? 'green' : 'slate'}>{u.activo ? 'activo' : 'inactivo'}</Badge></Td>
                   <Td>{puedeGestionar && <div className="flex gap-1">
@@ -158,8 +159,8 @@ export function Usuarios() {
         <div className="space-y-4">
           <Input label="Nombre" value={form.nombre} onChange={(v) => setForm({ ...form, nombre: v })} required />
           {editing ? <Input label="Email" value={form.email} onChange={() => {}} /> : <Input label="Email" type="email" value={form.email} onChange={(v) => setForm({ ...form, email: v })} required />}
-          <Select label="Rol" value={form.rol} onChange={(v) => setForm({ ...form, rol: v })}
-            options={[{ value: 'admin', label: 'Administrador' }, { value: 'operador', label: 'Operador' }, { value: 'consulta', label: 'Solo consulta' }]} />
+          <Select label="Perfil" value={form.rol} onChange={(v) => setForm({ ...form, rol: v })} options={ROLES.map((r) => ({ value: r.value, label: r.label }))} />
+          <p className="text-xs text-slate-500 -mt-1">{ROLES.find((r) => r.value === form.rol)?.detalle}</p>
           {superadmin && <>
             <Select label="Administración" value={form.administracion_id} onChange={(v) => setForm({ ...form, administracion_id: v })} placeholder="— Elegir —" options={admins.map((a) => ({ value: a.id, label: a.nombre }))} required />
             <label className="flex items-center gap-2 text-sm text-slate-600"><input type="checkbox" checked={form.superadmin} onChange={(e) => setForm({ ...form, superadmin: e.target.checked })} className="rounded" /> Superadmin (ve todas las administraciones)</label>

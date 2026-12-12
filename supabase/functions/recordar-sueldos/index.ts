@@ -42,17 +42,19 @@ export function vencimiento931(periodo: string, cuit: string | null) {
 // ------------------------------------------------------------------ Cálculo de pendientes
 type Consorcio = { id: string; nombre: string; cuit: string | null; administracion_id: string | null };
 type Liq = { consorcio_id: string; empleado_id: string; periodo: string; estado: string; bruto: number };
-export type Datos = { consorcios: Consorcio[]; activos: { id: string; consorcio_id: string }[]; liqs: Liq[]; pagos: { consorcio_id: string; concepto: string }[]; params: Record<string, number> };
+export type Datos = { consorcios: Consorcio[]; activos: { id: string; consorcio_id: string }[]; liqs: Liq[]; pagos: { consorcio_id: string; concepto: string }[]; params: Record<string, number>; paramsAdm?: Record<string, Record<string, number>> };
 export type Pendiente = { consorcio: string; administracion_id: string | null; texto: string; urgente: boolean };
 
 const plata = (n: number) => `$ ${Math.round(n).toLocaleString('es-AR')}`;
 export function calcularPendientes(d: Datos, hoy: string): Pendiente[] {
-  const p = (k: string) => Number(d.params[k]) || 0;
   const mes = hoy.slice(0, 7), ant = mesAnterior(mes);
   const out: Pendiente[] = [];
   for (const c of d.consorcios) {
     const activos = d.activos.filter((e) => e.consorcio_id === c.id);
     if (!activos.length) continue;
+    // Cada administración tiene sus propios porcentajes; si no cargó alguno, vale el del sistema
+    const propios = (c.administracion_id && d.paramsAdm?.[c.administracion_id]) || {};
+    const p = (k: string) => Number(k in propios ? propios[k] : d.params[k]) || 0;
     const liqs = d.liqs.filter((l) => l.consorcio_id === c.id);
     const pagado = (clave: string, per: string) => d.pagos.some((x) => x.consorcio_id === c.id && x.concepto === `${clave} ${periodoLabel(per)}`);
     const agregar = (texto: string, dias: number) => out.push({ consorcio: c.nombre, administracion_id: c.administracion_id, texto, urgente: dias <= 1 });
@@ -103,20 +105,24 @@ Deno.serve(async (req) => {
   const hoy = probar && typeof body.fecha === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.fecha) ? body.fecha : iso(new Date(Date.now() - 3 * 3600000));
   const mes = hoy.slice(0, 7), ant = mesAnterior(mes);
 
-  const [c, e, l, m, pa, us] = await Promise.all([
+  const [c, e, l, m, pa, us, pad] = await Promise.all([
     sb.from('consorcios').select('id, nombre, cuit, administracion_id'),
     sb.from('empleados').select('id, consorcio_id').eq('activo', true),
     sb.from('sueldo_liquidaciones').select('consorcio_id, empleado_id, periodo, estado, bruto').in('periodo', [mes, ant]),
     sb.from('movimientos').select('consorcio_id, concepto').eq('origen', 'sueldo').is('origen_id', null).like('concepto', `%${periodoLabel(ant)}`),
     sb.from('parametros').select('clave, valor'),
-    sb.from('usuarios').select('email, administracion_id').eq('rol', 'admin').eq('activo', true),
+    sb.from('usuarios').select('email, administracion_id').in('rol', ['admin', 'contador']).eq('activo', true),
+    sb.from('parametros_adm').select('administracion_id, clave, valor'),
   ]);
+  // Si la tabla de parámetros por administración todavía no existe, se sigue con los generales
+  const paramsAdm: Record<string, Record<string, number>> = {};
+  for (const x of ((pad.data || []) as { administracion_id: string; clave: string; valor: number }[])) (paramsAdm[x.administracion_id] ||= {})[x.clave] = Number(x.valor);
   const error = c.error || e.error || l.error || m.error || pa.error || us.error;
   if (error) return json({ error: error.message }, 500);
   const pend = calcularPendientes({
     consorcios: (c.data || []) as Consorcio[], activos: (e.data || []) as { id: string; consorcio_id: string }[], liqs: (l.data || []) as Liq[],
     pagos: (m.data || []) as { consorcio_id: string; concepto: string }[],
-    params: Object.fromEntries(((pa.data || []) as { clave: string; valor: number }[]).map((x) => [x.clave, Number(x.valor)])),
+    params: Object.fromEntries(((pa.data || []) as { clave: string; valor: number }[]).map((x) => [x.clave, Number(x.valor)])), paramsAdm,
   }, hoy);
   if (probar) return json({ ok: true, fecha: hoy, pendientes: pend });
 

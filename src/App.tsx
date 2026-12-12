@@ -46,6 +46,7 @@ import { Infracciones } from '@/pages/Infracciones';
 import { Amenities } from '@/pages/Amenities';
 import { Reuniones } from '@/pages/Reuniones';
 import { Invitados } from '@/pages/Invitados';
+import { permisosDe } from '@/lib/permisos';
 
 function Pages({ page, onNavigate }: { page: PageKey; onNavigate: (p: PageKey) => void }) {
   switch (page) {
@@ -98,14 +99,17 @@ function Pages({ page, onNavigate }: { page: PageKey; onNavigate: (p: PageKey) =
 
 function Shell() {
   const [page, setPage] = useState<PageKey>('tablero');
-  const { estadoAuth, email, elegirContrasena } = useApp();
+  const { estadoAuth, email, elegirContrasena, rol } = useApp();
+  // Si el perfil no tiene esa pantalla (por ejemplo, el contador con el tablero), va a la suya
+  const perm = permisosDe(rol);
+  const pagina = perm.ve(page) ? page : perm.inicio;
   if (estadoAuth === 'cargando') return <div className="min-h-screen flex items-center justify-center"><Spinner /></div>;
   if (estadoAuth === 'anonimo') return <Login />;
   if (elegirContrasena) return <NuevaContrasena />;
   if (estadoAuth === 'sin_permiso') return <SinPermiso email={email} />;
   return (
-    <Layout page={page} onNavigate={setPage}>
-      <Pages page={page} onNavigate={setPage} />
+    <Layout page={pagina} onNavigate={setPage}>
+      <Pages page={pagina} onNavigate={setPage} />
     </Layout>
   );
 }

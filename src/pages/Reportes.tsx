@@ -6,7 +6,8 @@ import { Badge, Button, Card, Input, PageHeader, Select, Spinner, Table, Td, Tab
 import { exportCSV, fmtMoney, periodoActual, round2, saldosPorUnidad } from '@/lib/engine';
 
 export function Reportes() {
-  const { consorcios } = useApp();
+  const { consorcios, rol } = useApp();
+  const verContacto = rol !== 'contador'; // el contador ve la deuda, no los datos de contacto del vecino
   const [tab, setTab] = useState('deudores');
   const [consorcioId, setConsorcioId] = useState('');
   const [periodo, setPeriodo] = useState(periodoActual());
@@ -105,14 +106,14 @@ export function Reportes() {
       {loading ? <Spinner /> : tab === 'deudores' ? (
         <Card>
           <div className="px-4 pt-4 text-sm text-slate-500">Deuda total: <b className="text-red-500">{fmtMoney(totalDeuda)}</b> · {deudores.length} unidades con deuda</div>
-          <Table headers={['Consorcio', 'UF', 'Depto', 'Propietario', 'Teléfono', 'Saldo deudor']}>
+          <Table headers={['Consorcio', 'UF', 'Depto', 'Propietario', ...(verContacto ? ['Teléfono'] : []), 'Saldo deudor']}>
             {deudores.map((d, i) => (
               <tr key={i} className="hover:bg-slate-50">
                 <Td>{d.consorcio}</Td>
                 <Td className="font-mono text-xs">{String(d.unidad.uf).padStart(3, '0')}</Td>
                 <Td className="font-medium">{d.unidad.depto}</Td>
                 <Td>{d.unidad.propietario || '—'}</Td>
-                <Td className="text-slate-500">{d.unidad.propietario_telefono || '—'}</Td>
+                {verContacto && <Td className="text-slate-500">{d.unidad.propietario_telefono || '—'}</Td>}
                 <Td><Badge color="red">{fmtMoney(d.saldo)}</Badge></Td>
               </tr>
             ))}

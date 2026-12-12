@@ -3,6 +3,7 @@ import { Calculator, CheckCheck, Download, FileText, Layers, ListChecks, Plus, P
 import { mailHtml } from '@/lib/avisos';
 import { LibroSueldos } from '@/components/LibroSueldos';
 import { PasosSueldos } from '@/components/PasosSueldos';
+import { permisosDe } from '@/lib/permisos';
 import { PORTAL_URL } from '@/lib/config';
 import { supabase, type Administracion, type ConvenioEscala, type Empleado, type Parametro, type ReciboLinea, type Rubro, type SueldoLiquidacion } from '@/lib/supabase';
 import { useApp } from '@/context/AppContext';
@@ -30,7 +31,8 @@ type FilaPlanilla = { horas_50: string; horas_100: string; dias_vacaciones: stri
 type NovForm = { basico: string; adicionales: string; no_remunerativo: string; horas_50: string; horas_100: string; sac: boolean; sac_monto: string; dias_vacaciones: string; descuentos: string; observaciones: string };
 
 export function Sueldos() {
-  const { consorcio, consorcios, usuario, superadmin } = useApp();
+  const { consorcio, consorcios, usuario, superadmin, rol } = useApp();
+  const muevePlata = permisosDe(rol).muevePlata; // pagar es de la administración: el contador liquida y confirma
   const admId = consorcio?.administracion_id || null; // la escala y los avisos son de la administración dueña del consorcio
   const norm = useNormativa(admId);
   const [tab, setTab] = useState('liquidaciones');
@@ -69,7 +71,7 @@ export function Sueldos() {
       supabase.from('sueldo_liquidaciones').select('*, empleados(*)').eq('consorcio_id', consorcio.id).order('periodo', { ascending: false }),
       supabase.from('rubros').select('*').order('orden'),
       (admId ? supabase.from('convenio_escalas').select('*').eq('administracion_id', admId) : supabase.from('convenio_escalas').select('*')).order('categoria').order('vigencia_desde', { ascending: false }),
-      supabase.from('parametros').select('*').in('grupo', ['aportes', 'contribuciones', 'convenio']).order('grupo').order('orden'),
+      supabase.rpc('mis_parametros').then((r) => (r.data ? r : supabase.from('parametros').select('*'))),
       supabase.from('administracion').select('*').limit(1).maybeSingle(),
       cargarParametros(true),
     ]);
@@ -77,8 +79,9 @@ export function Sueldos() {
     setLiqs((l.data as SueldoLiquidacion[]) || []);
     setRubros((r.data as Rubro[]) || []);
     setEscalas((es.data as ConvenioEscala[]) || []);
-    setParametros((pa.data as Parametro[]) || []);
-    setParamEdit(Object.fromEntries(((pa.data as Parametro[]) || []).map((p) => [p.clave, String(p.valor)])));
+    const pars = ((pa.data as Parametro[]) || []).filter((p) => ['aportes', 'contribuciones', 'convenio'].includes(p.grupo)).sort((x, y) => x.grupo.localeCompare(y.grupo) || x.orden - y.orden);
+    setParametros(pars);
+    setParamEdit(Object.fromEntries(pars.map((p) => [p.clave, String(p.valor)])));
     setAdmin(ad.data as Administracion | null);
     setParams(pp);
     setLoading(false);
@@ -259,7 +262,8 @@ export function Sueldos() {
   const guardarParametros = () => run(async () => {
     const cambios = parametros.filter((p) => String(p.valor) !== paramEdit[p.clave]).map((p) => ({ ...p, valor: parseFloat(paramEdit[p.clave]) || 0 }));
     if (!cambios.length) return 'No hay cambios.';
-    const { error } = await supabase.from('parametros').upsert(cambios);
+    // Cada administración guarda sus propios valores: no pisa los de las demás
+    const { error } = await supabase.from('parametros_adm').upsert(cambios.map((c) => ({ clave: c.clave, valor: c.valor, updated_at: new Date().toISOString() })), { onConflict: 'administracion_id,clave' });
     if (error) throw new Error(error.message);
     invalidarParametros();
     return `${cambios.length} parámetro(s) actualizado(s). Se aplican a las liquidaciones nuevas o recalculadas.`;
@@ -380,7 +384,7 @@ export function Sueldos() {
         <p>El sistema vigila las publicaciones oficiales y avisa arriba de esta pantalla cuando sale una escala nueva. Cada vez que sale una paritaria del convenio de encargados (CCT 589/10, SUTERH), cargá el nuevo básico de cada categoría con la fecha desde la que rige: pegando la tabla, aplicando el porcentaje de aumento, o con el botón Aplicar del aviso si ya trae los valores. Los recibos de períodos anteriores siguen usando la escala vieja. Si preferís no usar escala, dejá el básico en cada empleado.</p>
       </Ayuda>}
       {!loading && tab === 'liquidaciones' && <PasosSueldos consorcio={consorcio} periodo={periodo} empleados={empleados} liqs={liqs} params={params} escalaVieja={escalaVieja} busy={busy}
-        onLiquidar={preliquidar} onPlanilla={abrirPlanilla} onConfirmar={confirmarTodas} onPagar={() => { setFechaPago(hoyISO()); setPagarLote(true); }} onLsd={() => setLsd(true)} onIr={setTab} onMsg={setMsg} />}
+        onLiquidar={preliquidar} onPlanilla={abrirPlanilla} onConfirmar={confirmarTodas} onPagar={() => { setFechaPago(hoyISO()); setPagarLote(true); }} onLsd={() => setLsd(true)} onIr={setTab} onMsg={setMsg} muevePlata={muevePlata} />}
       {loading ? <Spinner /> : tab === 'liquidaciones' ? (
         liqsPeriodo.length === 0 ? (
           <Card><EmptyState icon={<WalletCards size={28} />} title={`No hay liquidaciones para ${periodoLabel(periodo)}`} subtitle='"Liquidar el mes" genera el recibo de cada empleado activo con básico, antigüedad y adicionales. Después cargás horas extras o vacaciones en la planilla de novedades.' /></Card>
@@ -391,7 +395,7 @@ export function Sueldos() {
                 <span className="text-sm text-slate-500 mr-1">En lote:</span>
                 {sinConfirmar > 0 && <Button size="sm" variant="secondary" onClick={abrirPlanilla} disabled={busy}><ListChecks size={14} /> Planilla de novedades</Button>}
                 {sinConfirmar > 0 && <Button size="sm" variant="secondary" onClick={confirmarTodas} disabled={busy}><CheckCheck size={14} /> Confirmar todos ({sinConfirmar})</Button>}
-                {porPagar.length > 0 && <Button size="sm" onClick={() => { setFechaPago(hoyISO()); setPagarLote(true); }} disabled={busy}><Receipt size={14} /> Pagar todos ({porPagar.length})</Button>}
+                {muevePlata && porPagar.length > 0 && <Button size="sm" onClick={() => { setFechaPago(hoyISO()); setPagarLote(true); }} disabled={busy}><Receipt size={14} /> Pagar todos ({porPagar.length})</Button>}
               </div>
             )}
             <Table headers={['Empleado', 'Básico', 'Antig.', 'Adic.', 'Hs extras', 'SAC', 'Vac.', 'Bruto', 'Aportes', 'No rem.', 'Neto', 'Costo total', 'Estado', '']}
@@ -420,7 +424,7 @@ export function Sueldos() {
                         <Button size="sm" variant="secondary" onClick={() => confirmarLiq(l)}>Confirmar</Button>
                       </>}
                       {l.estado === 'liquidada' && <>
-                        <Button size="sm" onClick={() => { setFechaPago(hoyISO()); setPagarTarget(l); }}><Receipt size={13} /> Pagar</Button>
+                        {muevePlata && <Button size="sm" onClick={() => { setFechaPago(hoyISO()); setPagarTarget(l); }}><Receipt size={13} /> Pagar</Button>}
                         <button title="Volver a editar" onClick={() => volverAPreliquidada(l)} className="text-xs text-slate-400 underline">editar</button>
                       </>}
                       {l.estado !== 'pagada' && <button onClick={() => setBorrarLiq(l)} className="p-1.5 rounded text-red-400 hover:bg-red-50"><Trash2 size={14} /></button>}

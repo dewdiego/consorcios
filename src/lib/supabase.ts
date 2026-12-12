@@ -15,7 +15,7 @@ export type Administracion = {
 };
 
 export type Usuario = {
-  id: string; nombre: string; email: string; rol: 'admin' | 'operador' | 'consulta'; activo: boolean; created_at: string;
+  id: string; nombre: string; email: string; rol: 'admin' | 'operador' | 'consulta' | 'contador'; activo: boolean; created_at: string;
   administracion_id: string | null; superadmin: boolean;
 };
 

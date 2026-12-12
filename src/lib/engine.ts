@@ -334,7 +334,9 @@ let _params: Params | null = null;
 /** Parámetros (aportes, contribuciones, convenio, retenciones) de la tabla `parametros`. Se cachean por sesión. */
 export async function cargarParametros(force = false): Promise<Params> {
   if (_params && !force) return _params;
-  const { data } = await supabase.from('parametros').select('*');
+  // Los parámetros son por administración (mis_parametros). Si esa función todavía no está instalada, se usan los generales.
+  let { data } = await supabase.rpc('mis_parametros');
+  if (!data) ({ data } = await supabase.from('parametros').select('*'));
   _params = {};
   for (const p of (data as Parametro[]) || []) _params[p.clave] = Number(p.valor);
   return _params;

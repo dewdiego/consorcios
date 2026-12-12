@@ -32,7 +32,7 @@ Deno.serve(async (req) => {
   if (accion === 'invitar') {
     const administracion_id = yo.superadmin && body.administracion_id ? String(body.administracion_id) : yo.administracion_id;
     const superadmin = yo.superadmin ? !!body.superadmin : false;
-    const rol = ['admin', 'operador', 'consulta'].includes(String(body.rol)) ? String(body.rol) : 'operador';
+    const rol = ['admin', 'operador', 'consulta', 'contador'].includes(String(body.rol)) ? String(body.rol) : 'operador';
     const { error: uErr } = await sb.from('usuarios').upsert({ email, nombre: String(body.nombre || email), rol, activo: true, administracion_id, superadmin }, { onConflict: 'email' });
     if (uErr) return json({ error: uErr.message }, 500);
     const redirectTo = String(body.redirect || '') || undefined;

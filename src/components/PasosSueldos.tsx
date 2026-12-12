@@ -13,12 +13,15 @@ import { conceptoPago, importesCargas, leerF931, type F931Leido } from '@/lib/ca
 type Props = {
   consorcio: Consorcio; periodo: string; empleados: Empleado[]; liqs: SueldoLiquidacion[]; params: Params; escalaVieja: boolean; busy: boolean;
   onLiquidar: () => void; onPlanilla: () => void; onConfirmar: () => void; onPagar: () => void; onLsd: () => void; onIr: (tab: string) => void; onMsg: (m: string) => void;
+  /** false para el contador: liquida y confirma, pero pagar y registrar pagos lo hace la administración. */
+  muevePlata?: boolean;
 };
 type Estado = 'hecho' | 'falta' | 'ojo';
 type PagoCargas = { clave: 'f931' | 'sindicato'; titulo: string; monto: number };
 
 
-export function PasosSueldos({ consorcio, periodo, empleados, liqs, params, escalaVieja, busy, onLiquidar, onPlanilla, onConfirmar, onPagar, onLsd, onIr, onMsg }: Props) {
+export function PasosSueldos({ consorcio, periodo, empleados, liqs, params, escalaVieja, busy, onLiquidar, onPlanilla, onConfirmar, onPagar, onLsd, onIr, onMsg, muevePlata = true }: Props) {
+  const loHaceAdm = <span className="text-xs text-slate-500">Lo registra la administración.</span>;
   const [abierto, setAbierto] = useState(() => { try { return localStorage.getItem('pasos_sueldos_cerrado') !== '1'; } catch { return true; } });
   const [pagados, setPagados] = useState<Record<string, number>>({});
   const [pago, setPago] = useState<PagoCargas | null>(null);
@@ -137,7 +140,7 @@ export function PasosSueldos({ consorcio, periodo, empleados, liqs, params, esca
     {
       estado: pagadosTodos ? 'hecho' : 'falta', titulo: 'Pagar los sueldos',
       texto: <>Saca el neto de la cuenta y carga en la expensa el <b>costo total</b> (sueldo, aguinaldo, aportes y contribuciones). <b>No cargues aparte el 931, el aguinaldo ni el sindicato como gasto: quedarían duplicados.</b></>,
-      accion: sinPagar > 0 && <Button size="sm" onClick={onPagar} disabled={busy}>Pagar todos ({sinPagar})</Button>,
+      accion: sinPagar > 0 && (muevePlata ? <Button size="sm" onClick={onPagar} disabled={busy}>Pagar todos ({sinPagar})</Button> : loHaceAdm),
       dudas: [["¿Qué aparece en la expensa?", "Un gasto por empleado con el costo total (sueldo, aguinaldo, aportes y contribuciones), en el rubro de sueldos. Queda entre los gastos del edificio para la expensa del mes, y el detalle del recibo se imprime en la liquidación."], ["¿Qué sale de la cuenta?", "Con este paso sale sólo el neto que cobra el empleado. Lo del F.931 y el sindicato sale cuando registrás esos pagos en los pasos 5 y 6."], ["Pagué y estaba mal, ¿lo puedo corregir?", "Un recibo pagado ya no se edita ni se elimina desde esta pantalla, porque generó el gasto y la salida de caja. Revisá bien el paso 3 antes de pagar; si pasó, pedí asistencia para revertirlo."]],
     },
     {
@@ -155,13 +158,13 @@ export function PasosSueldos({ consorcio, periodo, empleados, liqs, params, esca
         {pagado931 > 0 && <p className="text-emerald-700">Pago registrado: {fmtMoney(pagado931)}.</p>}
       </>,
       accion: hayRecibos && <>{confirmados && <Button size="sm" variant="secondary" onClick={onLsd}>Libro de Sueldos (TXT)</Button>}<label className={`inline-flex items-center px-3 py-1.5 rounded-lg text-sm font-medium border border-slate-200 text-slate-700 bg-white hover:bg-slate-50 cursor-pointer ${leyendoPdf ? 'opacity-60' : ''}`}>{leyendoPdf ? 'Leyendo…' : 'Comparar con el PDF de ARCA'}<input type="file" accept="application/pdf,.pdf" className="hidden" disabled={leyendoPdf} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) leerPdfArca(f); }} /></label><Button size="sm" variant="secondary" onClick={() => onIr('aportes')}>Ver detalle</Button>
-        {!pagado931 && confirmados && <Button size="sm" onClick={() => abrirPago({ clave: 'f931', titulo: 'Pago del F.931', monto: f931 })}>Registrar pago del VEP</Button>}</>,
+        {!pagado931 && confirmados && (muevePlata ? <Button size="sm" onClick={() => abrirPago({ clave: 'f931', titulo: 'Pago del F.931', monto: f931 })}>Registrar pago del VEP</Button> : loHaceAdm)}</>,
       dudas: [["¿El sistema presenta el F.931 por mí?", "No. Genera el archivo del Libro de Sueldos y los importes de control; la presentación y el VEP se hacen en ARCA con la clave fiscal del consorcio."], ["El total de ARCA no coincide con el de acá, ¿cuál vale?", "Vale el de ARCA. Antes de pagar buscá la diferencia: un porcentaje desactualizado en Parámetros, una novedad sin cargar o el FAL. Al registrar el pago podés escribir el importe real del VEP."], ["¿Tengo que cargar el VEP como gasto?", "No. El costo ya entró a la expensa al pagar los sueldos. \"Registrar pago del VEP\" sólo descuenta la plata de la cuenta."], ["Pagué fuera de término, ¿y los intereses?", "Esos sí se cargan aparte, como un gasto común del edificio, porque no forman parte del costo del sueldo."]],
     },
     {
       estado: pagadoSind || (hayRecibos && sindicato === 0) ? 'hecho' : 'falta', titulo: 'Boletas de SUTERH y FATERYH',
       texto: !hayRecibos ? 'Primero liquidá el mes.' : <>Cuota sindical y FATERYH (aporte del empleado y contribución del consorcio): <b>{fmtMoney(sindicato)}</b>. Se pagan con las boletas del sindicato, no van en el F.931.{pagadoSind > 0 && <span className="text-emerald-700"> Pago registrado: {fmtMoney(pagadoSind)}.</span>}</>,
-      accion: hayRecibos && !pagadoSind && confirmados && sindicato > 0 && <Button size="sm" onClick={() => abrirPago({ clave: 'sindicato', titulo: 'Pago de SUTERH y FATERYH', monto: sindicato })}>Registrar pago</Button>,
+      accion: hayRecibos && !pagadoSind && confirmados && sindicato > 0 && (muevePlata ? <Button size="sm" onClick={() => abrirPago({ clave: 'sindicato', titulo: 'Pago de SUTERH y FATERYH', monto: sindicato })}>Registrar pago</Button> : loHaceAdm),
       dudas: [["¿Por qué no está dentro del F.931?", "Porque la cuota sindical y FATERYH se pagan al sindicato con sus propias boletas, no a ARCA."], ["La boleta da otro importe, ¿cuál registro?", "El de la boleta. El de acá es un control calculado con los porcentajes de Parámetros; si difiere, revisá esos porcentajes para el mes siguiente."], ["¿Y el seguro de vida obligatorio?", "Lo cobra la aseguradora. Si está cargado en Parámetros ya forma parte del costo del sueldo; si lo pagás con una factura aparte, no lo cargues en los dos lados."]],
     },
     {

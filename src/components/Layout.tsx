@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 import { supabase } from '@/lib/supabase';
+import { permisosDe, etiquetaRol } from '@/lib/permisos';
 import { LogoMarca, LogoNombre } from '@/components/Logo';
 import { alCambiarVista, puedeElegirVista, vistaGuardada, VERSION } from '@/lib/config';
 
@@ -175,7 +176,8 @@ export const PAGES_POR_CONSORCIO = new Set<PageKey>(
 );
 
 export function Layout({ page, onNavigate, children }: { page: PageKey; onNavigate: (p: PageKey) => void; children: ReactNode }) {
-  const { consorcios, consorcio, setConsorcioId, usuario, email, cerrarSesion, superadmin, administraciones, administracionId, verTodo, cambiarAdministracion } = useApp();
+  const { consorcios, consorcio, setConsorcioId, usuario, email, rol, cerrarSesion, superadmin, administraciones, administracionId, verTodo, cambiarAdministracion } = useApp();
+  const perm = permisosDe(rol);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [expanded, setExpanded] = useState<string[]>(() => NAV.filter((e) => e.children?.some((c) => c.key === page)).map((e) => e.label));
 
@@ -187,17 +189,19 @@ export function Layout({ page, onNavigate, children }: { page: PageKey; onNaviga
   const [sinLeer, setSinLeer] = useState(0);
   useEffect(() => {
     let vivo = true;
+    if (perm.contador) return; // el contador no recibe los avisos de los vecinos
     const contar = async () => { const { count } = await supabase.from('notificaciones').select('id', { count: 'exact', head: true }).eq('leida', false); if (vivo) setSinLeer(count || 0); };
     contar(); const t = setInterval(contar, 60000);
     return () => { vivo = false; clearInterval(t); };
-  }, [page, administracionId]);
+  }, [page, administracionId, perm.contador]);
   // Por defecto la vista agrupada; la clásica sólo si el usuario está habilitado y la eligió en Configuración
   const [, redibujar] = useState(0);
   useEffect(() => alCambiarVista(() => redibujar((n) => n + 1)), []);
   const amel = !(puedeElegirVista(email, superadmin) && vistaGuardada() === 'clasica');
   const hb = 'hover:bg-white/15';
   const pill = 'bg-white/15 hover:bg-white/25 text-white';
-  const nav = amel ? NAV_AMEL : NAV;
+  // Cada perfil ve sólo las pantallas que le corresponden (los grupos que quedan vacíos no se muestran)
+  const nav = (amel ? NAV_AMEL : NAV).map((e) => (e.children ? { ...e, children: e.children.filter((c) => perm.ve(c.key)) } : e)).filter((e) => (e.children ? e.children.length > 0 : !e.key || perm.ve(e.key)));
   // Grupo abierto automáticamente según la página activa
   const grupoActivo = nav.find((e) => e.children?.some((c) => c.key === page))?.label;
 
@@ -269,10 +273,10 @@ export function Layout({ page, onNavigate, children }: { page: PageKey; onNaviga
               </select>
             </div>
             <div className="hidden sm:block flex-1" />
-            <button onClick={() => go('notificaciones')} className={`relative p-2 rounded-full shrink-0 ${hb}`} title={sinLeer ? `${sinLeer} notificación(es) sin leer` : 'Notificaciones'}>
+            {!perm.contador && <button onClick={() => go('notificaciones')} className={`relative p-2 rounded-full shrink-0 ${hb}`} title={sinLeer ? `${sinLeer} notificación(es) sin leer` : 'Notificaciones'}>
               <Bell size={18} />
               {sinLeer > 0 && <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-red-500 text-white text-[10px] font-bold leading-[18px] text-center">{sinLeer > 99 ? '99+' : sinLeer}</span>}
-            </button>
+            </button>}
             {superadmin && (
               <select value={verTodo ? '' : administracionId || ''} onChange={(e) => cambiarAdministracion(e.target.value || null)} title="Trabajar como administración"
                 className={`text-xs rounded-full border-0 px-2.5 py-1.5 max-w-[90px] sm:max-w-[180px] shrink min-w-0 truncate focus:outline-none [&>option]:text-slate-800 ${pill}`}>
@@ -306,7 +310,12 @@ export function Layout({ page, onNavigate, children }: { page: PageKey; onNaviga
               <p className="text-slate-600 font-medium">Elegí un consorcio para trabajar en este módulo</p>
               <p className="text-slate-400 text-sm mt-1">Usá el selector de la barra superior, o creá uno en Mi Administración → Consorcios.</p>
             </div>
-          ) : children}
+          ) : <>
+            {!perm.escribe(page) && <div className="mb-4 rounded-lg border border-sky-200 bg-sky-50 text-sky-900 text-sm px-4 py-2.5">
+              <b>Perfil {etiquetaRol(rol)}:</b> en esta pantalla podés ver y descargar. Los cambios no se guardan; si hace falta modificar algo, pedíselo a la administración.
+            </div>}
+            {children}
+          </>}
         </main>
       </div>
     </div>
