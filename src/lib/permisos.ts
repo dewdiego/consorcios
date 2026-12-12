@@ -14,7 +14,7 @@ export const etiquetaRol = (rol: string) => ROLES.find((r) => r.value === rol)?.
 
 /** Pantallas del contador: en la primera lista trabaja, en la segunda sólo mira y descarga. */
 const CONTADOR_ESCRIBE: PageKey[] = ['sueldos'];
-const CONTADOR_VE: PageKey[] = ['exp_liquidaciones', 'exp_gastos', 'exp_ctacte', 'contabilidad', 'conciliar', 'reportes', 'prov_listado', 'prov_movimientos', 'prov_documentos', 'prov_facturas'];
+const CONTADOR_VE: PageKey[] = ['ayuda', 'exp_liquidaciones', 'exp_gastos', 'exp_ctacte', 'contabilidad', 'conciliar', 'reportes', 'prov_listado', 'prov_movimientos', 'prov_documentos', 'prov_facturas'];
 
 export function permisosDe(rol: string) {
   const contador = rol === 'contador', consulta = rol === 'consulta';
@@ -23,7 +23,7 @@ export function permisosDe(rol: string) {
     /** Pantalla a la que entra y a la que vuelve si pide una que no le corresponde. */
     inicio: (contador ? 'sueldos' : 'tablero') as PageKey,
     ve: (p: PageKey) => !contador || CONTADOR_ESCRIBE.includes(p) || CONTADOR_VE.includes(p),
-    escribe: (p: PageKey) => (contador ? CONTADOR_ESCRIBE.includes(p) : !consulta),
+    escribe: (p: PageKey) => p === 'ayuda' || (contador ? CONTADOR_ESCRIBE.includes(p) : !consulta),
     /** Mover plata (pagar sueldos, registrar el VEP) es de la administración, no del contador. */
     muevePlata: !contador && !consulta,
   };

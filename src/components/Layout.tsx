@@ -2,7 +2,7 @@ import { type ReactNode, useEffect, useState } from 'react';
 import {
   Archive, BarChart3, Bell, Building2, CalendarDays, ChevronDown, ChevronRight, ClipboardList,
   FileBarChart, LayoutDashboard, LogOut, Megaphone, Menu, Home, Phone, Receipt, Settings, ShoppingCart,
-  Truck, Users, Vote, WalletCards, Wrench, Zap, Hammer, CalendarCheck, Gavel, ShieldAlert, UserCheck, Video
+  Truck, Users, Vote, CircleHelp, WalletCards, Wrench, Zap, Hammer, CalendarCheck, Gavel, ShieldAlert, UserCheck, Video
 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 import { supabase } from '@/lib/supabase';
@@ -13,7 +13,7 @@ import { alCambiarVista, puedeElegirVista, vistaGuardada, VERSION } from '@/lib/
 
 export type PageKey =
   | 'config' | 'consorcios' | 'mis_facturas' | 'notificaciones' | 'envios_mail' | 'portal' | 'usuarios' | 'export_datos'
-  | 'tablero'
+  | 'tablero' | 'ayuda'
   | 'acciones_masivas'
   | 'prov_listado' | 'prov_movimientos' | 'prov_documentos' | 'prov_facturas'
   | 'reportes'
@@ -160,7 +160,7 @@ const NAV_AMEL: NavEntry[] = [
 export const PAGE_TITLES: Record<PageKey, string> = {
   config: 'Configuración', consorcios: 'Consorcios', mis_facturas: 'Mis Facturas',
   notificaciones: 'Notificaciones', envios_mail: 'Envíos de mail', portal: 'Portal de vecinos', usuarios: 'Usuarios', export_datos: 'Export de datos',
-  tablero: 'Tablero de control', acciones_masivas: 'Acciones masivas',
+  tablero: 'Tablero de control', ayuda: 'Ayuda', acciones_masivas: 'Acciones masivas',
   prov_listado: 'Proveedores', prov_movimientos: 'Movimientos históricos', prov_documentos: 'Certificación de proveedores', prov_facturas: 'Facturas recibidas',
   reportes: 'Reportes', noticias: 'Noticias', consultas: 'Consultas', reclamos: 'Reclamos', compras: 'Compras',
   unidades: 'Unidades', mantenimientos: 'Controles y vencimientos', trabajos: 'Trabajos',
@@ -254,6 +254,14 @@ export function Layout({ page, onNavigate, children }: { page: PageKey; onNaviga
             );
           })}
         </nav>
+        <div className={amel ? 'px-3' : ''}>
+          <button onClick={() => go('ayuda')}
+            className={amel
+              ? `w-full flex items-center gap-3 px-3 py-2 text-[13px] rounded-lg transition-colors ${page === 'ayuda' ? 'bg-teal-600 text-white font-semibold shadow-sm' : 'text-slate-700 hover:bg-white [&>svg]:text-teal-500'}`
+              : `w-full flex items-center gap-3 px-5 py-2 text-[13px] transition-colors ${page === 'ayuda' ? 'bg-teal-500/15 text-white border-l-2 border-teal-400' : 'text-slate-300 hover:bg-white/5 border-l-2 border-transparent'}`}>
+            <CircleHelp size={17} /><span>Ayuda</span>
+          </button>
+        </div>
         <p className={`px-5 py-2 text-[10px] ${amel ? 'text-slate-400' : 'text-slate-500'}`}>Versión {VERSION}</p>
       </aside>
 

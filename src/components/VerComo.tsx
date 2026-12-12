@@ -66,7 +66,7 @@ export function FranjaVerComo() {
   if (!viendoComo) return null;
   return (
     <div className="sticky top-0 z-30 bg-amber-400 text-amber-950 text-sm px-3 py-1.5 flex items-center justify-center gap-3 flex-wrap">
-      <span className="flex items-center gap-1.5"><Eye size={15} />
+      <span className="text-center"><Eye size={15} className="inline -mt-0.5 mr-1.5" />
         {viendoComo.tipo === 'usuario'
           ? <>Estás viendo como <b>{viendoComo.nombre || viendoComo.email}</b> ({etiquetaRol(viendoComo.rol)})</>
           : <>Estás viendo como perfil <b>{etiquetaRol(viendoComo.rol)}</b></>} · sólo lectura

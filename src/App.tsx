@@ -46,11 +46,13 @@ import { Infracciones } from '@/pages/Infracciones';
 import { Amenities } from '@/pages/Amenities';
 import { Reuniones } from '@/pages/Reuniones';
 import { Invitados } from '@/pages/Invitados';
+import { Ayuda } from '@/pages/Ayuda';
 import { permisosDe } from '@/lib/permisos';
 
 function Pages({ page, onNavigate }: { page: PageKey; onNavigate: (p: PageKey) => void }) {
   switch (page) {
     case 'tablero': return <Tablero />;
+    case 'ayuda': return <Ayuda onNavigate={onNavigate} />;
     case 'config': return <Configuracion />;
     case 'consorcios': return <Consorcios onNavigate={onNavigate} />;
     case 'mis_facturas': return <MisFacturas />;
