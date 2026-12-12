@@ -92,6 +92,40 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
 $$;
 GRANT EXECUTE ON FUNCTION _viendo(), ver_como(uuid, text), mi_sesion() TO authenticated;
 
+-- ==================== 1c. Consorcios permitidos por usuario ====================
+-- Sin filas para un usuario = ve todos los consorcios de su administración. Con filas = sólo esos.
+CREATE TABLE IF NOT EXISTS usuario_consorcios (
+  usuario_id uuid NOT NULL REFERENCES usuarios(id) ON DELETE CASCADE,
+  consorcio_id uuid NOT NULL REFERENCES consorcios(id) ON DELETE CASCADE,
+  PRIMARY KEY (usuario_id, consorcio_id)
+);
+ALTER TABLE usuario_consorcios ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "admin_all_usuario_consorcios" ON usuario_consorcios;
+CREATE POLICY "admin_all_usuario_consorcios" ON usuario_consorcios FOR ALL TO authenticated
+  USING (es_admin() AND consorcio_visible(consorcio_id) AND EXISTS (SELECT 1 FROM usuarios u WHERE u.id = usuario_id AND adm_visible(u.administracion_id)))
+  WITH CHECK (es_admin() AND consorcio_visible(consorcio_id) AND EXISTS (SELECT 1 FROM usuarios u WHERE u.id = usuario_id AND adm_visible(u.administracion_id)));
+GRANT ALL ON usuario_consorcios TO authenticated, service_role;
+
+-- ¿Mi usuario (o el que estoy mirando con "ver como") puede entrar a este consorcio?
+CREATE OR REPLACE FUNCTION consorcio_permitido(cid uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  WITH yo AS (
+    SELECT u.id FROM usuarios u
+    WHERE lower(u.email) = coalesce((SELECT v.email FROM _viendo() v WHERE v.tipo = 'usuario'), lower(coalesce(auth.jwt() ->> 'email', ''))) LIMIT 1)
+  SELECT NOT EXISTS (SELECT 1 FROM usuario_consorcios uc JOIN yo ON yo.id = uc.usuario_id)
+      OR EXISTS (SELECT 1 FROM usuario_consorcios uc JOIN yo ON yo.id = uc.usuario_id WHERE uc.consorcio_id = cid);
+$$;
+-- Todo lo que cuelga de un consorcio (gastos, liquidaciones, sueldos, unidades…) ya pasa por acá
+CREATE OR REPLACE FUNCTION consorcio_visible(cid uuid) RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT es_superadmin() OR (cid IS NULL AND es_admin())
+      OR (EXISTS (SELECT 1 FROM consorcios c WHERE c.id = cid AND c.administracion_id = mi_administracion()) AND consorcio_permitido(cid));
+$$;
+GRANT EXECUTE ON FUNCTION consorcio_permitido(uuid) TO authenticated;
+-- Y la lista de consorcios en sí
+DROP POLICY IF EXISTS "consorcios_permitidos" ON consorcios;
+CREATE POLICY "consorcios_permitidos" ON consorcios AS RESTRICTIVE FOR SELECT TO authenticated USING (es_superadmin() OR consorcio_permitido(id));
+
 -- ==================== 2. Parámetros de sueldos por administración ====================
 -- `parametros` queda como los valores por defecto del sistema; cada administración guarda sus propios valores acá.
 CREATE TABLE IF NOT EXISTS parametros_adm (
@@ -123,7 +157,7 @@ CREATE OR REPLACE FUNCTION puede_escribir(tabla text) RETURNS boolean
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
   SELECT NOT EXISTS (SELECT 1 FROM _viendo()) AND CASE mi_rol()      -- en "ver como" no se guarda nada
     WHEN 'admin' THEN (tabla <> 'parametros' OR es_superadmin())      -- los valores por defecto del sistema sólo los toca el superadmin
-    WHEN 'operador' THEN tabla NOT IN ('parametros', 'usuarios')      -- no puede cambiarse el perfil ni crear usuarios
+    WHEN 'operador' THEN tabla NOT IN ('parametros', 'usuarios', 'usuario_consorcios')      -- no puede cambiarse el perfil ni crear usuarios
     WHEN 'contador' THEN tabla = ANY (ARRAY['empleados', 'sueldo_liquidaciones', 'convenio_escalas', 'parametros_adm', 'normativa_avisos_estado', 'cola_envios'])
     ELSE false END;
 $$;

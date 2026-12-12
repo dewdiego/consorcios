@@ -27,6 +27,9 @@ export function Usuarios() {
   const [modal, setModal] = useState(false);
   const [editing, setEditing] = useState<UsuarioFull | null>(null);
   const [form, setForm] = useState({ nombre: '', email: '', rol: 'operador', activo: true, administracion_id: '', superadmin: false });
+  const [permitidos, setPermitidos] = useState<Record<string, string[]>>({});   // usuario → consorcios a los que está limitado
+  const [limitar, setLimitar] = useState(false);
+  const [elegidos, setElegidos] = useState<string[]>([]);
   const [deleteTarget, setDeleteTarget] = useState<UsuarioFull | null>(null);
   const [admModal, setAdmModal] = useState(false);
   const [admEdit, setAdmEdit] = useState<Administracion | null>(null);
@@ -34,10 +37,14 @@ export function Usuarios() {
 
   const load = async () => {
     setLoading(true);
-    const [u, a] = await Promise.all([
+    const [u, a, uc] = await Promise.all([
       supabase.from('usuarios').select('*, administracion(nombre)').order('nombre'),
       supabase.from('administracion').select('*').order('nombre'),
+      supabase.from('usuario_consorcios').select('usuario_id, consorcio_id'),
     ]);
+    const p: Record<string, string[]> = {};
+    for (const x of ((uc.data || []) as { usuario_id: string; consorcio_id: string }[])) (p[x.usuario_id] ||= []).push(x.consorcio_id);
+    setPermitidos(p);
     setItems((u.data as UsuarioFull[]) || []);
     setAdmins((a.data as typeof admins) || []);
     setLoading(false);
@@ -56,11 +63,21 @@ export function Usuarios() {
     return d as { ok: boolean; mensaje?: string };
   };
 
-  const abrirNuevo = () => { setEditing(null); setForm({ nombre: '', email: '', rol: 'operador', activo: true, administracion_id: administracionId || '', superadmin: false }); setMsg(''); setModal(true); };
-  const abrirEditar = (u: UsuarioFull) => { setEditing(u); setForm({ nombre: u.nombre, email: u.email, rol: u.rol, activo: u.activo, administracion_id: u.administracion_id || '', superadmin: u.superadmin }); setMsg(''); setModal(true); };
+  const abrirNuevo = () => { setEditing(null); setForm({ nombre: '', email: '', rol: 'operador', activo: true, administracion_id: administracionId || '', superadmin: false }); setLimitar(false); setElegidos([]); setMsg(''); setModal(true); };
+  const abrirEditar = (u: UsuarioFull) => { setEditing(u); setForm({ nombre: u.nombre, email: u.email, rol: u.rol, activo: u.activo, administracion_id: u.administracion_id || '', superadmin: u.superadmin }); setLimitar(!!permitidos[u.id]?.length); setElegidos(permitidos[u.id] || []); setMsg(''); setModal(true); };
+
+  /** Deja al usuario con acceso sólo a los consorcios elegidos (lista vacía = todos los de su administración) */
+  const guardarConsorcios = async (usuarioId: string, ids: string[]) => {
+    const antes = permitidos[usuarioId] || [];
+    const sacar = antes.filter((x) => !ids.includes(x)), poner = ids.filter((x) => !antes.includes(x));
+    if (sacar.length) { const { error } = await supabase.from('usuario_consorcios').delete().eq('usuario_id', usuarioId).in('consorcio_id', sacar); if (error) throw new Error(error.message); }
+    if (poner.length) { const { error } = await supabase.from('usuario_consorcios').insert(poner.map((c) => ({ usuario_id: usuarioId, consorcio_id: c }))); if (error) throw new Error(error.message); }
+  };
 
   const guardar = async () => {
     if (!form.nombre.trim() || !form.email.trim()) { setMsg('Error: nombre y mail son obligatorios.'); return; }
+    const ids = limitar && !form.superadmin ? elegidos.filter((id) => consorciosDe.some((c) => c.id === id)) : [];
+    if (limitar && !form.superadmin && !ids.length) { setMsg('Error: marcá al menos un consorcio, o elegí "Todos".'); return; }
     setBusy(true); setMsg('');
     try {
       if (editing) {
@@ -68,9 +85,15 @@ export function Usuarios() {
         if (superadmin) { payload.administracion_id = form.administracion_id || null; payload.superadmin = form.superadmin; }
         const { error } = await supabase.from('usuarios').update(payload).eq('id', editing.id);
         if (error) throw new Error(error.message);
+        await guardarConsorcios(editing.id, ids);
         setMsg('Usuario actualizado.');
       } else {
         const r = await llamar({ accion: 'invitar', email: form.email.trim().toLowerCase(), nombre: form.nombre.trim(), rol: form.rol, administracion_id: form.administracion_id || undefined, superadmin: form.superadmin });
+        if (ids.length) {
+          const { data: nuevo } = await supabase.from('usuarios').select('id').ilike('email', form.email.trim()).maybeSingle();
+          if (!nuevo) throw new Error('El usuario se creó, pero no se pudieron guardar sus consorcios. Editalo y marcalos de nuevo.');
+          await guardarConsorcios(nuevo.id, ids);
+        }
         setMsg(r.mensaje || 'Invitación enviada.');
       }
       setModal(false); load();
@@ -95,6 +118,8 @@ export function Usuarios() {
   };
 
   const puedeGestionar = miRol === 'admin';
+  // Consorcios entre los que se puede elegir: los de la administración del usuario que se está editando
+  const consorciosDe = consorcios.filter((c) => !form.administracion_id || c.administracion_id === form.administracion_id);
   const nombreAdm = (id: string | null) => admins.find((a) => a.id === id)?.nombre || '—';
 
   return (
@@ -110,20 +135,21 @@ export function Usuarios() {
       {tab === 'usuarios' && <Ayuda id="usuarios" titulo="Cómo funciona">
         <ul>
           <li><b>Invitar usuario</b>: le llega un mail con un link; al abrirlo elige su contraseña y ya entra. Si no le llega, que revise spam o usá "Olvidé mi contraseña" en el ingreso.</li>
-          <li><b>Roles</b>: Administrador (todo, incluso invitar usuarios), Operador (carga y gestiona), Solo consulta (mira).</li>
-          <li>Cada usuario ve únicamente los consorcios de su administración. {superadmin ? 'Vos sos superadmin: ves todas.' : ''}</li>
+          <li><b>Perfiles</b>: Administrador (todo, incluso invitar usuarios), Operador (carga y gestiona), Contador (sueldos; el resto sólo lo mira), Solo consulta (mira).</li>
+          <li>Cada usuario ve únicamente los consorcios de su administración, o sólo algunos si se lo limitás al editarlo. {superadmin ? 'Vos sos superadmin: ves todas.' : ''}</li>
         </ul>
       </Ayuda>}
 
       {loading ? <Spinner /> : tab === 'usuarios' ? (
         items.length === 0 ? <Card><EmptyState icon={<UsersIcon size={28} />} title="Sin usuarios cargados" /></Card> : (
           <Card>
-            <Table headers={['Nombre', 'Email', 'Rol', ...(superadmin ? ['Administración'] : []), 'Estado', '']}>
+            <Table headers={['Nombre', 'Email', 'Perfil', 'Consorcios', ...(superadmin ? ['Administración'] : []), 'Estado', '']}>
               {items.map((u) => (
                 <tr key={u.id} className="hover:bg-slate-50">
                   <Td className="font-medium">{u.nombre}{u.superadmin && <Badge color="purple">superadmin</Badge>}</Td>
                   <Td className="text-slate-500">{u.email}{u.email.toLowerCase() === miEmail && <span className="text-xs text-teal-600 ml-1">(vos)</span>}</Td>
                   <Td><Badge color={u.rol === 'admin' ? 'purple' : u.rol === 'operador' ? 'blue' : u.rol === 'contador' ? 'teal' : 'slate'}>{etiquetaRol(u.rol).toLowerCase()}</Badge></Td>
+                  <Td className="text-slate-500 max-w-[220px]">{permitidos[u.id]?.length ? permitidos[u.id].map((id) => consorcios.find((c) => c.id === id)?.nombre || '?').join(', ') : 'Todos'}</Td>
                   {superadmin && <Td className="text-slate-500">{u.administracion?.nombre || nombreAdm(u.administracion_id)}</Td>}
                   <Td><Badge color={u.activo ? 'green' : 'slate'}>{u.activo ? 'activo' : 'inactivo'}</Badge></Td>
                   <Td>{puedeGestionar && <div className="flex gap-1">
@@ -166,6 +192,22 @@ export function Usuarios() {
             <Select label="Administración" value={form.administracion_id} onChange={(v) => setForm({ ...form, administracion_id: v })} placeholder="— Elegir —" options={admins.map((a) => ({ value: a.id, label: a.nombre }))} required />
             <label className="flex items-center gap-2 text-sm text-slate-600"><input type="checkbox" checked={form.superadmin} onChange={(e) => setForm({ ...form, superadmin: e.target.checked })} className="rounded" /> Superadmin (ve todas las administraciones)</label>
           </>}
+          {!form.superadmin && <div>
+            <label className="block text-sm font-medium text-slate-600 mb-1.5">Consorcios a los que accede</label>
+            <div className="flex gap-4 text-sm text-slate-700">
+              <label className="flex items-center gap-1.5"><input type="radio" checked={!limitar} onChange={() => setLimitar(false)} /> Todos</label>
+              <label className="flex items-center gap-1.5"><input type="radio" checked={limitar} onChange={() => setLimitar(true)} /> Sólo algunos</label>
+            </div>
+            {limitar && <div className="mt-2 max-h-44 overflow-y-auto rounded-lg border border-slate-200 p-2 space-y-1">
+              {consorciosDe.length === 0 && <p className="text-xs text-slate-400 px-1">No hay consorcios cargados en esa administración.</p>}
+              {consorciosDe.map((c) => (
+                <label key={c.id} className="flex items-center gap-2 text-sm text-slate-700 px-1">
+                  <input type="checkbox" className="rounded" checked={elegidos.includes(c.id)} onChange={(e) => setElegidos(e.target.checked ? [...elegidos, c.id] : elegidos.filter((x) => x !== c.id))} /> {c.nombre}
+                </label>
+              ))}
+            </div>}
+            <p className="text-xs text-slate-400 mt-1">{limitar ? 'De los demás consorcios no ve nada: ni gastos, ni expensas, ni sueldos.' : 'Ve todos los de su administración, también los que se carguen más adelante.'}</p>
+          </div>}
           {editing && <label className="flex items-center gap-2 text-sm text-slate-600"><input type="checkbox" checked={form.activo} onChange={(e) => setForm({ ...form, activo: e.target.checked })} className="rounded" /> Activo</label>}
           {!editing && <p className="text-xs text-slate-400 flex items-start gap-1.5"><Mail size={13} className="mt-0.5 shrink-0" /> Le llega un mail con el link para elegir su contraseña. Si ya tenía cuenta (por ejemplo, como vecino del portal), entra con esa.</p>}
         </div>
