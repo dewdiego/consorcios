@@ -156,10 +156,10 @@ export function PasosSueldos({ consorcio, periodo, empleados, liqs, params, esca
       texto: !hayRecibos ? 'Primero liquidá el mes.' : <>
         <p>Presentalo por Libro de Sueldos Digital (subís el TXT) o Declaración en línea, generá el VEP y pagalo. Importes que tienen que coincidir con ARCA:</p>
         <table className="mt-1 text-xs"><tbody>
-          {[['Empleados', String(delMes.length)], ['Remuneración total', fmtMoney(masa)],
+          {[['Empleados', String(cargas.empleados)], ['Remuneración total', fmtMoney(masa)],
             ['Aportes seguridad social (jubilación + PAMI)', fmtMoney(de(p('ap_jubilacion') + p('ap_ley19032')))], ['Aportes obra social', fmtMoney(de(p('ap_obra_social')))],
             ['Contribuciones seguridad social', fmtMoney(de(p('co_sipa') + p('co_ley19032')))], ['Contribuciones obra social', fmtMoney(de(p('co_obra_social')))],
-            ['ART', fmtMoney(round2(de(p('co_art_pct')) + p('co_art_fijo') * delMes.length))]].map(([a, b]) => <tr key={a}><td className="pr-4 text-slate-500">{a}</td><td className="text-right font-medium">{b}</td></tr>)}
+            ['ART', fmtMoney(cargas.art)]].map(([a, b]) => <tr key={a}><td className="pr-4 text-slate-500">{a}</td><td className="text-right font-medium">{b}</td></tr>)}
           <tr className="border-t border-slate-300"><td className="pr-4 font-semibold">Total estimado del VEP</td><td className="text-right font-bold">{fmtMoney(f931)}</td></tr>
         </tbody></table>
         <p className="mt-1 text-slate-500">Si ARCA da otro total, no pagues a ciegas: suele ser un porcentaje desactualizado en Parámetros o una novedad sin cargar. El vencimiento depende de la terminación del CUIT; confirmalo en el calendario de ARCA.</p>

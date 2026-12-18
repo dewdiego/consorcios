@@ -29,9 +29,13 @@ const TEMAS: Tema[] = [
     'Entrá a Sueldos con el consorcio elegido. La guía "paso a paso" de arriba te lleva en orden y marca lo que falta.',
     'Revisá los empleados (categoría, fecha de ingreso, antigüedad) y que la escala del convenio sea la vigente.',
     'Generá la liquidación del mes, revisá cada recibo y confirmala. En junio y diciembre calcula el aguinaldo.',
+    'Con el lápiz de cada recibo cargás las novedades: horas extras, vacaciones, días trabajados si el mes fue incompleto, y conceptos con el nombre que necesites (plus, bono, embargo).',
+    'Los conceptos que se repiten todos los meses se cargan una sola vez en la ficha del empleado.',
     'Si el aguinaldo se paga antes de cerrar el mes, usá "Recibo de aguinaldo": lo genera en un recibo aparte y el del mes sale sin SAC.',
     'Presentá el F.931 en ARCA con los importes que muestra la guía. Podés subir el PDF del F.931 para comparar los números.',
     'La administración registra el pago de los sueldos, del VEP y del sindicato, y quedan cargados como gastos del mes.',
+    'Si un recibo pagado tenía un error, la administración puede anular el pago (flecha de deshacer), corregirlo y volver a pagarlo.',
+    'Cuando alguien deja de trabajar, cargale la fecha de egreso, liquidá ese mes y en el lápiz usá "Armar liquidación final".',
   ] },
   { titulo: 'Cambiar porcentajes de aportes o la escala', pagina: 'sueldos', roles: ['admin', 'operador', 'contador'], pasos: [
     'En Sueldos están los parámetros (aportes, contribuciones, convenio) y la escala salarial.',

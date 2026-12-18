@@ -13,7 +13,7 @@
     cobros menores, pendiente si no hay cobros.
 */
 
-import { supabase, type AjusteUnidad, type Consorcio, type Cupon, type Gasto, type Unidad, type Empleado, type Parametro, type Proveedor, type ReciboLinea } from './supabase';
+import { supabase, type AjusteUnidad, type Consorcio, type Cupon, type Gasto, type Unidad, type Empleado, type Parametro, type Proveedor, type ReciboLinea, type ConceptoExtra } from './supabase';
 
 export const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 
@@ -362,6 +362,8 @@ export type NovedadesSueldo = {
   dias_vacaciones?: number; // plus vacacional por esos días
   descuentos?: number;      // otros descuentos (adelantos, embargos)
   periodo?: string;         // YYYY-MM (para la antigüedad al cierre)
+  conceptos?: ConceptoExtra[];   // conceptos con nombre propio; si no viene, los fijos del empleado
+  dias_trabajados?: number;      // mes incompleto: 1 a 29 días sobre 30 (alta, baja, licencia sin goce)
 };
 
 /**
@@ -386,19 +388,28 @@ export function proporcionSac(fechaIngreso: string | null, periodo?: string): { 
 
 export function calcularSueldoCompleto(e: Empleado, p: Params, n: NovedadesSueldo = {}, basicoEscala?: number) {
   const hasta = n.periodo ? `${n.periodo}-28` : hoyISO();
-  const basico = round2(n.basico ?? (e.usar_escala && basicoEscala ? basicoEscala : Number(e.sueldo_basico) || 0));
+  // Mes incompleto: básico, antigüedad y adicionales de convenio se pagan en proporción a los días trabajados (sobre 30)
+  const dias = Math.round(Number(n.dias_trabajados || 0)); const parcial = dias >= 1 && dias <= 29;
+  const prop = parcial ? dias / 30 : 1; const txtDias = parcial ? `${dias}/30 días` : '';
+  const basicoMes = round2(n.basico ?? (e.usar_escala && basicoEscala ? basicoEscala : Number(e.sueldo_basico) || 0));
+  const basico = round2(basicoMes * prop);
   const anios = aniosAntiguedad(e.antiguedad_fecha, hasta);
-  const antiguedad = round2(basico * (P(p, 'cv_antiguedad_pct', 1) / 100) * anios);
+  const antiguedadMes = round2(basicoMes * (P(p, 'cv_antiguedad_pct', 1) / 100) * anios);
+  const antiguedad = round2(antiguedadMes * prop);
   const lineas: ReciboLinea[] = [
-    { concepto: 'Sueldo básico', tipo: 'rem', monto: basico, detalle: e.categoria || undefined },
+    { concepto: 'Sueldo básico', tipo: 'rem', monto: basico, detalle: [e.categoria, txtDias].filter(Boolean).join(' · ') || undefined },
   ];
-  if (antiguedad) lineas.push({ concepto: 'Antigüedad', tipo: 'rem', monto: antiguedad, detalle: `${anios} año${anios === 1 ? '' : 's'} × ${P(p, 'cv_antiguedad_pct', 1)}%` });
+  if (antiguedad) lineas.push({ concepto: 'Antigüedad', tipo: 'rem', monto: antiguedad, detalle: `${anios} año${anios === 1 ? '' : 's'} × ${P(p, 'cv_antiguedad_pct', 1)}%${txtDias ? ` · ${txtDias}` : ''}` });
   let adicConvenio = 0;
   const adic: [boolean, string, string][] = [[e.adic_titulo, 'cv_adic_titulo', 'Adicional título'], [e.adic_vidrios, 'cv_adic_vidrios', 'Limpieza de vidrios'], [e.adic_residuos, 'cv_adic_residuos', 'Retiro de residuos'], [e.adic_jardin, 'cv_adic_jardin', 'Jardín']];
-  for (const [flag, clave, nombre] of adic) if (flag && P(p, clave)) { adicConvenio = round2(adicConvenio + P(p, clave)); lineas.push({ concepto: nombre, tipo: 'rem', monto: round2(P(p, clave)) }); }
-  const adicionales = round2(n.adicionales || 0);
-  if (adicionales) lineas.push({ concepto: 'Adicionales', tipo: 'rem', monto: adicionales });
-  const valorHora = (basico + antiguedad) / (P(p, 'cv_horas_mes', 200) || 200);
+  for (const [flag, clave, nombre] of adic) if (flag && P(p, clave)) { const m = round2(P(p, clave) * prop); adicConvenio = round2(adicConvenio + m); lineas.push({ concepto: nombre, tipo: 'rem', monto: m, detalle: txtDias || undefined }); }
+  // Conceptos con nombre propio: los de este recibo o, si no se indican, los fijos del empleado
+  const conceptos = limpiarConceptos(n.conceptos ?? e.conceptos);
+  const extra = (t: ConceptoExtra['tipo']) => round2(conceptos.filter((c) => c.tipo === t).reduce((a, c) => a + c.monto, 0));
+  const adicionales = round2((n.adicionales || 0) + extra('rem'));
+  if (n.adicionales) lineas.push({ concepto: 'Adicionales', tipo: 'rem', monto: round2(n.adicionales) });
+  for (const c of conceptos) if (c.tipo === 'rem') lineas.push({ concepto: c.concepto, tipo: 'rem', monto: c.monto });
+  const valorHora = (basicoMes + antiguedadMes) / (P(p, 'cv_horas_mes', 200) || 200);
   const h50 = Number(n.horas_50 || 0), h100 = Number(n.horas_100 || 0);
   const horasExtras = round2(valorHora * 1.5 * h50 + valorHora * 2 * h100);
   if (h50) lineas.push({ concepto: 'Horas extras 50%', tipo: 'rem', monto: round2(valorHora * 1.5 * h50), detalle: `${h50} hs × ${fmtMoney(round2(valorHora * 1.5))}` });
@@ -414,14 +425,16 @@ export function calcularSueldoCompleto(e: Empleado, p: Params, n: NovedadesSueld
   if (sac) lineas.push({ concepto: 'SAC (aguinaldo)', tipo: 'rem', monto: sac, detalle: typeof n.sac === 'number' ? undefined : `50% de la mejor remuneración del semestre (${fmtMoney(mejorRem)})${propSac.texto}` });
   const bruto = round2(baseMensual + vacaciones + sac);
 
-  const apClaves: [string, string][] = [['ap_jubilacion', 'Jubilación'], ['ap_ley19032', 'Ley 19.032'], ['ap_obra_social', 'Obra social'], ['ap_sindicato', 'Cuota sindical'], ['ap_fateryh', 'FATERYH']];
+  const apClaves: [string, string][] = [['ap_jubilacion', 'Jubilación'], ['ap_ley19032', 'Ley 19.032'], ['ap_obra_social', 'Obra social'], ['ap_sindicato', 'Cuota sindical'], ['ap_fateryh', 'FATERYH Caja protección familia'], ['ap_fmvdd', 'FATERYH FMVDD (art. 27)'], ['ap_seguro_vida', 'Seguro de vida entera']];
   let aportes = 0;
   for (const [k, nombre] of apClaves) { const m = round2(bruto * P(p, k) / 100); if (m) { aportes = round2(aportes + m); lineas.push({ concepto: nombre, tipo: 'desc', monto: m, detalle: `${P(p, k)}%` }); } }
-  const noRem = round2(n.no_remunerativo || 0) + (!e.vive_en_edificio && P(p, 'cv_adic_vivienda') ? round2(P(p, 'cv_adic_vivienda')) : 0);
+  const noRem = round2((n.no_remunerativo || 0) + extra('norem') + (!e.vive_en_edificio && P(p, 'cv_adic_vivienda') ? round2(P(p, 'cv_adic_vivienda')) : 0));
   if (n.no_remunerativo) lineas.push({ concepto: 'No remunerativo', tipo: 'norem', monto: round2(n.no_remunerativo) });
   if (!e.vive_en_edificio && P(p, 'cv_adic_vivienda')) lineas.push({ concepto: 'Valor vivienda', tipo: 'norem', monto: round2(P(p, 'cv_adic_vivienda')) });
-  const descuentos = round2(n.descuentos || 0);
-  if (descuentos) lineas.push({ concepto: 'Otros descuentos', tipo: 'desc', monto: descuentos });
+  for (const c of conceptos) if (c.tipo === 'norem') lineas.push({ concepto: c.concepto, tipo: 'norem', monto: c.monto });
+  const descuentos = round2((n.descuentos || 0) + extra('desc'));
+  if (n.descuentos) lineas.push({ concepto: 'Otros descuentos', tipo: 'desc', monto: round2(n.descuentos) });
+  for (const c of conceptos) if (c.tipo === 'desc') lineas.push({ concepto: c.concepto, tipo: 'desc', monto: c.monto });
   const neto = round2(bruto - aportes + noRem - descuentos);
 
   const coPct = ['co_sipa', 'co_ley19032', 'co_obra_social', 'co_fateryh', 'co_art_pct'].reduce((a, k) => a + P(p, k), 0);
@@ -431,7 +444,35 @@ export function calcularSueldoCompleto(e: Empleado, p: Params, n: NovedadesSueld
     basico, antiguedad, adicionales, adic_convenio: adicConvenio, horas_50: h50, horas_100: h100, horas_extras: horasExtras,
     sac, vacaciones, dias_vacaciones: diasVac, no_remunerativo: round2(noRem), descuentos, bruto, aportes, neto, contribuciones, costo_total,
     detalle: lineas,
+    // Sólo se guardan cuando se usan, así el resto sigue funcionando igual
+    ...(conceptos.length ? { conceptos } : {}), ...(parcial ? { dias_trabajados: dias } : {}),
   };
+}
+
+/** Deja sólo los conceptos válidos (con nombre e importe) y con el importe redondeado. */
+export const limpiarConceptos = (lista?: ConceptoExtra[] | null): ConceptoExtra[] =>
+  (Array.isArray(lista) ? lista : []).map((c) => ({ concepto: String(c.concepto || '').trim(), tipo: (['rem', 'norem', 'desc'].includes(c.tipo) ? c.tipo : 'rem') as ConceptoExtra['tipo'], monto: round2(Number(c.monto) || 0) }))
+    .filter((c) => c.concepto && c.monto > 0);
+/** Suma de los conceptos propios de un tipo */
+export const sumaConceptos = (lista: ConceptoExtra[] | null | undefined, tipo: ConceptoExtra['tipo']) => round2(limpiarConceptos(lista).filter((c) => c.tipo === tipo).reduce((a, c) => a + c.monto, 0));
+
+/** Importe en letras para el recibo: "un millón doscientos mil pesos con 50/100". */
+export function enLetras(importe: number): string {
+  const U = ['', 'un', 'dos', 'tres', 'cuatro', 'cinco', 'seis', 'siete', 'ocho', 'nueve', 'diez', 'once', 'doce', 'trece', 'catorce', 'quince', 'dieciséis', 'diecisiete', 'dieciocho', 'diecinueve', 'veinte',
+    'veintiún', 'veintidós', 'veintitrés', 'veinticuatro', 'veinticinco', 'veintiséis', 'veintisiete', 'veintiocho', 'veintinueve'];
+  const D = ['', '', '', 'treinta', 'cuarenta', 'cincuenta', 'sesenta', 'setenta', 'ochenta', 'noventa'];
+  const C = ['', 'ciento', 'doscientos', 'trescientos', 'cuatrocientos', 'quinientos', 'seiscientos', 'setecientos', 'ochocientos', 'novecientos'];
+  const hasta999 = (n: number): string => {
+    if (n === 100) return 'cien';
+    const c = Math.floor(n / 100), r = n % 100;
+    const dec = r < 30 ? U[r] : D[Math.floor(r / 10)] + (r % 10 ? ` y ${U[r % 10]}` : '');
+    return [C[c], dec].filter(Boolean).join(' ');
+  };
+  const entero = Math.floor(Math.abs(round2(importe))), cent = Math.round((Math.abs(round2(importe)) - entero) * 100);
+  const mill = Math.floor(entero / 1e6), miles = Math.floor((entero % 1e6) / 1000), resto = entero % 1000;
+  const partes = [mill ? (mill === 1 ? 'un millón' : `${hasta999(mill)} millones`) : '', miles ? (miles === 1 ? 'mil' : `${hasta999(miles)} mil`) : '', resto ? hasta999(resto) : ''].filter(Boolean);
+  const txt = partes.join(' ') || 'cero';
+  return `${txt}${mill && !miles && !resto ? ' de' : ''} ${entero === 1 ? 'peso' : 'pesos'} con ${String(cent).padStart(2, '0')}/100`;
 }
 
 /** ¿Es un recibo sólo de aguinaldo (aparte del sueldo del mes)? */
@@ -452,7 +493,7 @@ export function calcularSoloSac(e: Empleado, p: Params, n: { periodo: string; me
   const ref = calcularSueldoCompleto(e, p, { sac: n.monto && n.monto > 0 ? n.monto : true, mejor_semestre: n.mejor_semestre, periodo: n.periodo }, basicoEscala);
   const sac = ref.sac;
   const lineas: ReciboLinea[] = [ref.detalle.find((x) => x.concepto === 'SAC (aguinaldo)') || { concepto: 'SAC (aguinaldo)', tipo: 'rem', monto: sac }];
-  const apClaves: [string, string][] = [['ap_jubilacion', 'Jubilación'], ['ap_ley19032', 'Ley 19.032'], ['ap_obra_social', 'Obra social'], ['ap_sindicato', 'Cuota sindical'], ['ap_fateryh', 'FATERYH']];
+  const apClaves: [string, string][] = [['ap_jubilacion', 'Jubilación'], ['ap_ley19032', 'Ley 19.032'], ['ap_obra_social', 'Obra social'], ['ap_sindicato', 'Cuota sindical'], ['ap_fateryh', 'FATERYH Caja protección familia'], ['ap_fmvdd', 'FATERYH FMVDD (art. 27)'], ['ap_seguro_vida', 'Seguro de vida entera']];
   let aportes = 0;
   for (const [k, nombre] of apClaves) { const m = round2(sac * P(p, k) / 100); if (m) { aportes = round2(aportes + m); lineas.push({ concepto: nombre, tipo: 'desc', monto: m, detalle: `${P(p, k)}%` }); } }
   const coPct = ['co_sipa', 'co_ley19032', 'co_obra_social', 'co_fateryh', 'co_art_pct'].reduce((a, k) => a + P(p, k), 0);

@@ -1,15 +1,15 @@
 import { useEffect, useState } from 'react';
-import { Calculator, CheckCheck, Download, FileText, Layers, ListChecks, Plus, Pencil, Printer, Receipt, Save, Send, Trash2, Users, WalletCards } from 'lucide-react';
+import { Calculator, CheckCheck, Download, FileText, Layers, ListChecks, Plus, Pencil, Printer, Receipt, Save, Send, Trash2, Undo2, Users, WalletCards, X } from 'lucide-react';
 import { mailHtml } from '@/lib/avisos';
 import { LibroSueldos } from '@/components/LibroSueldos';
 import { PasosSueldos } from '@/components/PasosSueldos';
 import { permisosDe } from '@/lib/permisos';
 import { PORTAL_URL } from '@/lib/config';
-import { supabase, type Administracion, type ConvenioEscala, type Empleado, type Parametro, type ReciboLinea, type Rubro, type SueldoLiquidacion } from '@/lib/supabase';
+import { supabase, type Administracion, type ConceptoExtra, type ConvenioEscala, type Empleado, type Parametro, type ReciboLinea, type Rubro, type SueldoLiquidacion } from '@/lib/supabase';
 import { useApp } from '@/context/AppContext';
 import { Ayudita, Badge, Button, Card, EmptyState, Input, Modal, PageHeader, Select, Spinner, Table, Td, Tabs, Textarea } from '@/components/ui';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
-import { aniosAntiguedad, calcularSoloSac, calcularSueldoCompleto, conceptoRecibo, esReciboSac, semestreLabel, cargarParametros, cuentaPredeterminada, diasVacaciones, exportCSV, fmtDate, fmtMoney, hoyISO, invalidarParametros, periodoActual, periodoLabel, round2, semestreDe, type NovedadesSueldo, type Params } from '@/lib/engine';
+import { aniosAntiguedad, enLetras, limpiarConceptos, sumaConceptos, calcularSoloSac, calcularSueldoCompleto, conceptoRecibo, esReciboSac, semestreLabel, cargarParametros, cuentaPredeterminada, diasVacaciones, exportCSV, fmtDate, fmtMoney, hoyISO, invalidarParametros, periodoActual, periodoLabel, round2, semestreDe, type NovedadesSueldo, type Params } from '@/lib/engine';
 import { escHtml, imprimirHtml } from '@/lib/imprimir';
 import { Ayuda } from '@/components/Ayuda';
 import { AvisosNormativa, EscalaRapida, FuentesNormativa, useNormativa } from '@/components/NormativaSueldos';
@@ -26,9 +26,37 @@ import { AvisosNormativa, EscalaRapida, FuentesNormativa, useNormativa } from '@
 */
 
 const cargos = ['encargado', 'ayudante', 'suplente', 'personal_limpieza', 'vigilancia', 'otro'];
-const empVacio = { nombre: '', cuil: '', cargo: 'encargado', categoria: '', usar_escala: false, sueldo_basico: '', antiguedad_fecha: '', fecha_egreso: '', vive_en_edificio: false, jornada: 'completa', obra_social: '', cbu: '', email: '', adic_titulo: false, adic_vidrios: false, adic_residuos: false, adic_jardin: false, activo: true };
+const empVacio = { conceptos: [] as CForm[], nombre: '', cuil: '', cargo: 'encargado', categoria: '', usar_escala: false, sueldo_basico: '', antiguedad_fecha: '', fecha_egreso: '', vive_en_edificio: false, jornada: 'completa', obra_social: '', cbu: '', email: '', adic_titulo: false, adic_vidrios: false, adic_residuos: false, adic_jardin: false, activo: true };
 type FilaPlanilla = { horas_50: string; horas_100: string; dias_vacaciones: string; adicionales: string; no_remunerativo: string; descuentos: string };
-type NovForm = { basico: string; adicionales: string; no_remunerativo: string; horas_50: string; horas_100: string; sac: boolean; sac_monto: string; dias_vacaciones: string; descuentos: string; observaciones: string };
+/** Concepto con nombre propio mientras se edita (el importe como texto) */
+type CForm = { concepto: string; tipo: ConceptoExtra['tipo']; monto: string };
+const aForm = (l?: ConceptoExtra[] | null): CForm[] => limpiarConceptos(l).map((c) => ({ concepto: c.concepto, tipo: c.tipo, monto: String(c.monto) }));
+const deForm = (l: CForm[]): ConceptoExtra[] => limpiarConceptos(l.map((c) => ({ concepto: c.concepto, tipo: c.tipo, monto: parseFloat(c.monto.replace(',', '.')) || 0 })));
+const periodoAnterior = (per: string) => { const [y, m] = per.split('-').map(Number); return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`; };
+
+/** Lista editable de conceptos con nombre: qué es, si paga aportes, y el importe. */
+function EditorConceptos({ value, onChange, vacio }: { value: CForm[]; onChange: (v: CForm[]) => void; vacio: string }) {
+  const set = (i: number, c: Partial<CForm>) => onChange(value.map((x, j) => (j === i ? { ...x, ...c } : x)));
+  const inp = 'text-sm border border-slate-200 rounded px-2 py-1.5';
+  return (
+    <div className="space-y-2">
+      {value.length === 0 && <p className="text-xs text-slate-400">{vacio}</p>}
+      {value.map((c, i) => (
+        <div key={i} className="flex flex-wrap gap-2 items-center">
+          <input className={`${inp} flex-1 min-w-[160px]`} placeholder="Concepto (ej. Plus cocheras)" value={c.concepto} onChange={(e) => set(i, { concepto: e.target.value })} />
+          <select className={inp} value={c.tipo} onChange={(e) => set(i, { tipo: e.target.value as CForm['tipo'] })}>
+            <option value="rem">Remunerativo (paga aportes)</option><option value="norem">No remunerativo</option><option value="desc">Descuento</option>
+          </select>
+          <input className={`${inp} w-32`} type="number" step="0.01" placeholder="Importe $" value={c.monto} onChange={(e) => set(i, { monto: e.target.value })} />
+          <button type="button" title="Quitar" onClick={() => onChange(value.filter((_, j) => j !== i))} className="p-1.5 rounded text-red-400 hover:bg-red-50"><X size={14} /></button>
+        </div>
+      ))}
+      <button type="button" onClick={() => onChange([...value, { concepto: '', tipo: 'rem', monto: '' }])} className="text-sm text-teal-700 hover:text-teal-900 inline-flex items-center gap-1"><Plus size={14} /> Agregar concepto</button>
+    </div>
+  );
+}
+
+type NovForm = { dias_trabajados: string; conceptos: CForm[]; basico: string; adicionales: string; no_remunerativo: string; horas_50: string; horas_100: string; sac: boolean; sac_monto: string; dias_vacaciones: string; descuentos: string; observaciones: string };
 
 export function Sueldos() {
   const { consorcio, consorcios, usuario, superadmin, rol } = useApp();
@@ -60,13 +88,15 @@ export function Sueldos() {
   const [pagarTarget, setPagarTarget] = useState<SueldoLiquidacion | null>(null);
   const [fechaPago, setFechaPago] = useState(hoyISO());
   const [borrarLiq, setBorrarLiq] = useState<SueldoLiquidacion | null>(null);
+  const [anularTarget, setAnularTarget] = useState<SueldoLiquidacion | null>(null);
+  const [depositos, setDepositos] = useState<{ concepto: string; fecha: string; banco: string }[]>([]);   // pagos de F.931 registrados: salen en el recibo
   const [planilla, setPlanilla] = useState<Record<string, FilaPlanilla> | null>(null);
   const [pagarLote, setPagarLote] = useState(false);
 
   const load = async () => {
     if (!consorcio) return;
     setLoading(true);
-    const [e, l, r, es, pa, ad, pp] = await Promise.all([
+    const [e, l, r, es, pa, ad, pp, dep, ctas] = await Promise.all([
       supabase.from('empleados').select('*').eq('consorcio_id', consorcio.id).order('nombre'),
       supabase.from('sueldo_liquidaciones').select('*, empleados(*)').eq('consorcio_id', consorcio.id).order('periodo', { ascending: false }),
       supabase.from('rubros').select('*').order('orden'),
@@ -74,7 +104,11 @@ export function Sueldos() {
       supabase.rpc('mis_parametros').then((r) => (r.data ? r : supabase.from('parametros').select('*'))),
       supabase.from('administracion').select('*').limit(1).maybeSingle(),
       cargarParametros(true),
+      supabase.from('movimientos').select('concepto, fecha, cuenta_id').eq('consorcio_id', consorcio.id).eq('origen', 'sueldo').is('origen_id', null).like('concepto', 'Pago F.931%'),
+      supabase.from('cuentas').select('id, nombre, banco').eq('consorcio_id', consorcio.id),
     ]);
+    const cuentas = (ctas.data as { id: string; nombre: string; banco: string | null }[]) || [];
+    setDepositos(((dep.data as { concepto: string; fecha: string; cuenta_id: string | null }[]) || []).map((d) => { const c = cuentas.find((x) => x.id === d.cuenta_id); return { concepto: d.concepto, fecha: d.fecha, banco: c?.banco || c?.nombre || '' }; }));
     setEmpleados((e.data as Empleado[]) || []);
     setLiqs((l.data as SueldoLiquidacion[]) || []);
     setRubros((r.data as Rubro[]) || []);
@@ -129,7 +163,8 @@ export function Sueldos() {
 
   const preliquidar = () => run(async () => {
     if (!consorcio) return;
-    const activos = empleados.filter((e) => e.activo);
+    // Los activos y quien dejó de trabajar dentro de este mes (le corresponde el recibo final)
+    const activos = empleados.filter((e) => e.activo || (e.fecha_egreso || '').slice(0, 7) === periodo);
     if (activos.length === 0) throw new Error('No hay empleados activos cargados.');
     let n = 0;
     for (const e of activos) {
@@ -179,8 +214,14 @@ export function Sueldos() {
   const vivienda = (l: SueldoLiquidacion) => l.detalle?.find((x) => x.concepto === 'Valor vivienda')?.monto || 0;
   const filaDe = (l: SueldoLiquidacion): FilaPlanilla => ({
     horas_50: String(Number(l.horas_50) || ''), horas_100: String(Number(l.horas_100) || ''), dias_vacaciones: String(Number(l.dias_vacaciones) || ''),
-    adicionales: String(Number(l.adicionales) || ''), no_remunerativo: String(round2(Number(l.no_remunerativo) - vivienda(l)) || ''), descuentos: String(Number(l.descuentos) || ''),
+    // Lo cargado a mano, sin los conceptos con nombre (ésos se editan con el lápiz)
+    adicionales: String(round2(Number(l.adicionales) - sumaConceptos(l.conceptos, 'rem')) || ''), no_remunerativo: String(round2(Number(l.no_remunerativo) - vivienda(l) - sumaConceptos(l.conceptos, 'norem')) || ''), descuentos: String(round2(Number(l.descuentos) - sumaConceptos(l.conceptos, 'desc')) || ''),
   });
+  /** Básico del mes completo (si el recibo fue por un mes incompleto, lo guardado es la parte proporcional) */
+  const basicoCompleto = (l: SueldoLiquidacion) => {
+    const d = Number(l.dias_trabajados || 0); if (!(d >= 1 && d <= 29)) return Number(l.basico);
+    const x = Number(l.basico) * 30 / d; return Math.abs(x - Math.round(x)) < 0.05 ? Math.round(x) : round2(x);
+  };
   const abrirPlanilla = () => setPlanilla(Object.fromEntries(liqsPeriodo.filter((l) => l.estado === 'preliquidada' && !esReciboSac(l)).map((l) => [l.id, filaDe(l)])));
   const guardarPlanilla = () => run(async () => {
     if (!planilla) return;
@@ -190,7 +231,7 @@ export function Sueldos() {
       if (JSON.stringify(f) === JSON.stringify(filaDe(l))) continue; // sin cambios
       const num = (v: string) => parseFloat(v.replace(',', '.')) || 0;
       const calc = calcularSueldoCompleto(l.empleados, params, {
-        basico: Number(l.basico) || undefined, adicionales: num(f.adicionales), no_remunerativo: num(f.no_remunerativo), horas_50: num(f.horas_50), horas_100: num(f.horas_100),
+        basico: basicoCompleto(l) || undefined, conceptos: limpiarConceptos(l.conceptos), dias_trabajados: Number(l.dias_trabajados) || undefined, adicionales: num(f.adicionales), no_remunerativo: num(f.no_remunerativo), horas_50: num(f.horas_50), horas_100: num(f.horas_100),
         // El SAC se conserva: recalculado si es junio/diciembre, o el monto que se había cargado a mano en otro mes
         sac: Number(l.sac) > 0 ? (esMesSac(l.periodo) ? true : Number(l.sac)) : false, mejor_semestre: mejorDe(liqs, l.empleado_id, l.periodo),
         dias_vacaciones: parseInt(f.dias_vacaciones) || 0, descuentos: num(f.descuentos), periodo: l.periodo,
@@ -213,9 +254,10 @@ export function Sueldos() {
 
   const abrirNovedades = (l: SueldoLiquidacion) => {
     setNov({
-      basico: String(l.basico), adicionales: String(l.adicionales), no_remunerativo: String(l.no_remunerativo - (l.detalle?.find((x) => x.concepto === 'Valor vivienda')?.monto || 0)),
+      dias_trabajados: l.dias_trabajados ? String(l.dias_trabajados) : '', conceptos: aForm(l.conceptos),
+      basico: String(basicoCompleto(l)), adicionales: String(round2(Number(l.adicionales) - sumaConceptos(l.conceptos, 'rem'))), no_remunerativo: String(round2(Number(l.no_remunerativo) - vivienda(l) - sumaConceptos(l.conceptos, 'norem'))),
       horas_50: String(l.horas_50), horas_100: String(l.horas_100), sac: Number(l.sac) > 0, sac_monto: esReciboSac(l) ? String(l.sac) : '', dias_vacaciones: String(l.dias_vacaciones),
-      descuentos: String(l.descuentos), observaciones: l.observaciones || '',
+      descuentos: String(round2(Number(l.descuentos) - sumaConceptos(l.conceptos, 'desc'))), observaciones: l.observaciones || '',
     });
     setNovModal(l);
   };
@@ -236,12 +278,51 @@ export function Sueldos() {
       horas_50: parseFloat(nov.horas_50) || 0, horas_100: parseFloat(nov.horas_100) || 0,
       sac: nov.sac ? (parseFloat(nov.sac_monto) || true) : false, mejor_semestre: mejorDe(liqs, novModal.empleado_id, novModal.periodo), dias_vacaciones: parseInt(nov.dias_vacaciones) || 0,
       descuentos: parseFloat(nov.descuentos) || 0, periodo: novModal.periodo,
+      conceptos: deForm(nov.conceptos), dias_trabajados: parseInt(nov.dias_trabajados) || undefined,
     };
     const calc = calcularSueldoCompleto(novModal.empleados, params, n);
-    const { error } = await supabase.from('sueldo_liquidaciones').update({ ...calc, observaciones: nov.observaciones || null }).eq('id', novModal.id);
-    if (error) throw new Error(error.message);
+    // Conceptos y días trabajados: se guardan (también vacíos, para poder quitarlos) sólo si este recibo los usa o los usaba
+    const usa = !!(calc.conceptos?.length || calc.dias_trabajados || novModal.conceptos?.length || novModal.dias_trabajados);
+    const { error } = await supabase.from('sueldo_liquidaciones').update({ ...calc, observaciones: nov.observaciones || null, ...(usa ? { conceptos: calc.conceptos || [], dias_trabajados: calc.dias_trabajados || null } : {}) }).eq('id', novModal.id);
+    if (error) throw new Error(/conceptos|dias_trabajados/.test(error.message) ? 'Falta ejecutar en Supabase el SQL "20261218140000_sueldos_conceptos_y_dias.sql" para usar conceptos con nombre o días trabajados.' : error.message);
     setNovModal(null);
     return 'Recibo recalculado.';
+  });
+
+  /** Completa el formulario del recibo como liquidación final: días trabajados, SAC proporcional y vacaciones no gozadas. Queda para revisar antes de recalcular. */
+  const armarFinal = () => {
+    if (!novModal?.empleados?.fecha_egreso || !nov) return;
+    const e = novModal.empleados, per = novModal.periodo, eg = e.fecha_egreso!.slice(0, 10);
+    const otros = nov.conceptos.filter((c) => !/vacaciones no gozadas/i.test(c.concepto));
+    const rem = calcularSueldoCompleto(e, params, { basico: parseFloat(nov.basico) || undefined, adicionales: parseFloat(nov.adicionales) || 0, periodo: per, conceptos: deForm(otros) }).bruto;
+    const mejor = Math.max(rem, mejorDe(liqs, e.id, per));
+    const [y, m] = per.split('-').map(Number), dia = 86400000;
+    const iniSem = Date.UTC(y, m <= 6 ? 0 : 6, 1), finSem = Date.UTC(y, m <= 6 ? 6 : 12, 0), egT = Date.parse(`${eg}T00:00:00Z`);
+    const ing = e.antiguedad_fecha ? Date.parse(`${e.antiguedad_fecha.slice(0, 10)}T00:00:00Z`) : 0;
+    const diasSem = Math.round((egT - Math.max(iniSem, ing)) / dia) + 1, totalSem = Math.round((finSem - iniSem) / dia) + 1;
+    const sac = round2(mejor / 2 * diasSem / totalSem);
+    const diasAnio = Math.round((egT - Math.max(Date.UTC(y, 0, 1), ing)) / dia) + 1;
+    const diasVac = Math.round(diasVacaciones(aniosAntiguedad(e.antiguedad_fecha, eg)) * diasAnio / 365);
+    const vac = round2(rem / 25 * diasVac);
+    const diaEgreso = Number(eg.slice(8, 10));
+    setNov({ ...nov, dias_trabajados: diaEgreso >= 30 ? '' : String(diaEgreso), sac: true, sac_monto: String(sac), dias_vacaciones: '',
+      conceptos: [...otros, ...(vac > 0 ? [{ concepto: `Vacaciones no gozadas (${diasVac} días)`, tipo: 'norem' as const, monto: String(vac) }, { concepto: 'SAC s/ vacaciones no gozadas', tipo: 'norem' as const, monto: String(round2(vac / 12)) }] : [])] });
+  };
+
+  /** Deshace el pago de un recibo: borra el gasto y la salida de caja, y el recibo vuelve a "liquidada" para corregirlo. */
+  const anularPago = (l: SueldoLiquidacion) => run(async () => {
+    if (l.gasto_id) {
+      const { data: g } = await supabase.from('gastos').select('liquidacion_id').eq('id', l.gasto_id).maybeSingle();
+      if ((g as { liquidacion_id: string | null } | null)?.liquidacion_id) throw new Error('El gasto de este recibo ya está dentro de una liquidación de expensas. Para anular el pago, primero hay que sacarlo de esa liquidación.');
+    }
+    const { data: movs } = await supabase.from('movimientos').select('id, conciliado').eq('origen', 'sueldo').eq('origen_id', l.id);
+    const lista = (movs as { id: string; conciliado: boolean }[]) || [];
+    if (lista.some((x) => x.conciliado)) throw new Error('La salida de caja de este pago ya está conciliada con el extracto del banco. Desconciliala antes de anular el pago.');
+    const { error } = await supabase.from('sueldo_liquidaciones').update({ estado: 'liquidada', gasto_id: null, fecha_pago: null }).eq('id', l.id);
+    if (error) throw new Error(error.message);
+    if (lista.length) await supabase.from('movimientos').delete().in('id', lista.map((x) => x.id));
+    if (l.gasto_id) await supabase.from('gastos').delete().eq('id', l.gasto_id);
+    return `Pago anulado: se quitaron la salida de caja y el gasto de la expensa. El recibo de ${l.empleados?.nombre} quedó sin pagar; con "editar" lo podés corregir y volver a pagar.`;
   });
 
   const confirmarLiq = (l: SueldoLiquidacion) => run(async () => { await supabase.from('sueldo_liquidaciones').update({ estado: 'liquidada' }).eq('id', l.id); });
@@ -282,9 +363,11 @@ export function Sueldos() {
       usar_escala: empForm.usar_escala, sueldo_basico: parseFloat(empForm.sueldo_basico) || 0, antiguedad_fecha: empForm.antiguedad_fecha || null,
       fecha_egreso: empForm.fecha_egreso || null, vive_en_edificio: empForm.vive_en_edificio, jornada: empForm.jornada, obra_social: empForm.obra_social || null,
       cbu: empForm.cbu || null, email: empForm.email.trim().toLowerCase() || null, adic_titulo: empForm.adic_titulo, adic_vidrios: empForm.adic_vidrios, adic_residuos: empForm.adic_residuos, adic_jardin: empForm.adic_jardin, activo: empForm.activo,
+      // Conceptos fijos: sólo se mandan si se usan (o se usaban), para no depender de la columna nueva
+      ...(deForm(empForm.conceptos).length || editingEmp?.conceptos?.length ? { conceptos: deForm(empForm.conceptos) } : {}),
     };
     const { error } = editingEmp ? await supabase.from('empleados').update(payload).eq('id', editingEmp.id) : await supabase.from('empleados').insert(payload);
-    if (error) throw new Error(error.message);
+    if (error) throw new Error(/conceptos/.test(error.message) ? 'Falta ejecutar en Supabase el SQL "20261218140000_sueldos_conceptos_y_dias.sql" para cargar conceptos fijos.' : error.message);
     setEmpModal(false);
   });
 
@@ -307,19 +390,24 @@ export function Sueldos() {
   });
 
   // ---------- Recibo ----------
-  const htmlRecibo = (l: SueldoLiquidacion) => {
+  const htmlRecibo = (l: SueldoLiquidacion, copia = '') => {
     const e = l.empleados!; const c = consorcio!;
+    // Último depósito de aportes: el pago del F.931 del mes anterior, si está registrado; si no, queda para completar a mano
+    const perAnt = periodoAnterior(l.periodo); const dep = depositos.find((d) => d.concepto === `Pago F.931 ${periodoLabel(perAnt)}`);
+    const deposito = dep ? `período ${escHtml(periodoLabel(perAnt))} · fecha ${fmtDate(dep.fecha)}${dep.banco ? ` · ${escHtml(dep.banco)}` : ''}` : 'período ______________ · fecha ____/____/______ · banco ______________';
     const lineas: ReciboLinea[] = l.detalle || [];
     const fila = (x: ReciboLinea) => `<tr><td>${escHtml(x.concepto)}${x.detalle ? ` <span class="mut chico">${escHtml(x.detalle)}</span>` : ''}</td><td class="n">${x.tipo === 'rem' ? fmtMoney(x.monto) : ''}</td><td class="n">${x.tipo === 'norem' ? fmtMoney(x.monto) : ''}</td><td class="n">${x.tipo === 'desc' ? fmtMoney(x.monto) : ''}</td></tr>`;
     return `<div class="cab"><div><h1>${escHtml(c.nombre)}</h1><div class="adm">CUIT ${escHtml(c.cuit || '—')} · ${escHtml(c.direccion || '')}<br>Administra: ${escHtml(admin?.nombre || '')}${admin?.rpa ? ` · RPA ${escHtml(admin.rpa)}` : ''}</div></div>
-      <div class="doc"><b>${esReciboSac(l) ? 'RECIBO DE AGUINALDO (SAC)' : 'RECIBO DE HABERES'}</b>N° ${String(l.recibo_nro).padStart(6, '0')}<br>Período: ${escHtml(esReciboSac(l) ? semestreLabel(l.periodo) : periodoLabel(l.periodo))}</div></div>
+      <div class="doc"><b>${esReciboSac(l) ? 'RECIBO DE AGUINALDO (SAC)' : 'RECIBO DE HABERES'}</b>N° ${String(l.recibo_nro).padStart(6, '0')}<br>Período: ${escHtml(esReciboSac(l) ? semestreLabel(l.periodo) : periodoLabel(l.periodo))}${copia ? `<br><span class="chico">${copia}</span>` : ''}</div></div>
       <div class="grid2 caja"><div><b>${escHtml(e.nombre)}</b><br>CUIL ${escHtml(e.cuil || '—')}</div><div>Cargo: ${escHtml(e.cargo.replace('_', ' '))}${e.categoria ? ` · ${escHtml(e.categoria)}` : ''}<br>Ingreso: ${fmtDate(e.antiguedad_fecha)} (${aniosAntiguedad(e.antiguedad_fecha, `${l.periodo}-28`)} años)</div>
       <div>Obra social: ${escHtml(e.obra_social || '—')}</div><div>Jornada: ${escHtml(e.jornada)} · ${e.vive_en_edificio ? 'Con vivienda' : 'Sin vivienda'}</div></div>
       <table><thead><tr><th>Concepto</th><th class="n">Remunerativo</th><th class="n">No remunerativo</th><th class="n">Descuentos</th></tr></thead><tbody>${lineas.map(fila).join('')}
       <tr class="total"><td>Totales</td><td class="n">${fmtMoney(Number(l.bruto))}</td><td class="n">${fmtMoney(Number(l.no_remunerativo))}</td><td class="n">${fmtMoney(round2(Number(l.aportes) + Number(l.descuentos)))}</td></tr></tbody></table>
       <div class="caja" style="display:flex;justify-content:space-between;align-items:center"><span>NETO A COBRAR</span><b style="font-size:18px">${fmtMoney(Number(l.neto))}</b></div>
+      <p class="chico">Son: ${escHtml(enLetras(Number(l.neto)))}.</p>
       ${l.observaciones ? `<p class="chico">${escHtml(l.observaciones)}</p>` : ''}
-      <p class="chico mut">Fecha de pago: ${l.fecha_pago ? fmtDate(l.fecha_pago) : '____/____/______'} · Contribuciones patronales del período: ${fmtMoney(Number(l.contribuciones))} (no se descuentan al empleado).</p>
+      <p class="chico">Lugar y fecha de pago: ${escHtml(c.ciudad || '______________')}, ${l.fecha_pago ? fmtDate(l.fecha_pago) : '____/____/______'}<br>Último depósito de aportes y contribuciones: ${deposito}</p>
+      <p class="chico mut">Contribuciones patronales del período: ${fmtMoney(Number(l.contribuciones))} (no se descuentan al empleado).</p>
       <div class="firma"><div>Firma del empleador</div><div>Recibí conforme · ${escHtml(e.nombre)}</div></div>`;
   };
   /** Recibo para el cuerpo del mail (estilos en línea: los clientes de correo ignoran las hojas de estilo). */
@@ -341,8 +429,10 @@ export function Sueldos() {
     if (error) throw new Error(error.message);
     return `${conMail.length} recibo(s) encolado(s)${listos.length - conMail.length ? `; ${listos.length - conMail.length} sin mail` : ''}. Salen con el próximo procesamiento de Envíos de mail.`;
   });
-  const imprimirRecibo = (l: SueldoLiquidacion) => imprimirHtml(`Recibo ${esReciboSac(l) ? 'aguinaldo ' : ''}${l.empleados?.nombre} ${l.periodo}`, htmlRecibo(l));
-  const imprimirTodos = () => imprimirHtml(`Recibos ${periodo}`, liqsPeriodo.map((l) => `<div class="salto">${htmlRecibo(l)}</div>`).join(''));
+  const imprimirRecibo = (l: SueldoLiquidacion) => imprimirHtml(`Recibo ${esReciboSac(l) ? 'aguinaldo ' : ''}${l.empleados?.nombre} ${l.periodo}`, dosCopias(l));
+  /** Original para el empleador y duplicado para el empleado, cada uno en su hoja */
+  const dosCopias = (l: SueldoLiquidacion) => ['ORIGINAL', 'DUPLICADO'].map((x) => `<div class="salto">${htmlRecibo(l, x)}</div>`).join('');
+  const imprimirTodos = () => imprimirHtml(`Recibos ${periodo}`, liqsPeriodo.map(dosCopias).join(''));
 
   const exportarContador = () => exportCSV(`sueldos_${consorcio?.nombre}_${periodo}.csv`,
     ['Período', 'Recibo', 'Empleado', 'CUIL', 'Cargo', 'Categoría', 'Ingreso', 'Básico', 'Antigüedad', 'Adic. convenio', 'Adicionales', 'Hs 50%', 'Hs 100%', 'Horas extras $', 'SAC', 'Vacaciones $', 'Días vac.', 'Bruto', 'Aportes', 'No remunerativo', 'Otros desc.', 'Neto', 'Contribuciones', 'Costo total', 'Estado', 'Fecha pago'],
@@ -451,7 +541,7 @@ export function Sueldos() {
               footer={<tr className="bg-slate-50 font-bold"><Td>Totales</Td><Td>{fmtMoney(sum('basico'))}</Td><Td>{fmtMoney(sum('antiguedad'))}</Td><Td>{fmtMoney(round2(sum('adicionales') + sum('adic_convenio')))}</Td><Td>{fmtMoney(sum('horas_extras'))}</Td><Td>{fmtMoney(sum('sac'))}</Td><Td>{fmtMoney(sum('vacaciones'))}</Td><Td>{fmtMoney(sum('bruto'))}</Td><Td className="text-red-500">-{fmtMoney(sum('aportes'))}</Td><Td>{fmtMoney(sum('no_remunerativo'))}</Td><Td>{fmtMoney(sum('neto'))}</Td><Td>{fmtMoney(sum('costo_total'))}</Td><Td colSpan={2} /></tr>}>
               {liqsPeriodo.map((l) => (
                 <tr key={l.id} className="hover:bg-slate-50">
-                  <Td className="font-medium">{l.empleados?.nombre}{esReciboSac(l) && <> <Badge color="purple">aguinaldo</Badge></>}<div className="text-xs text-slate-400">{esReciboSac(l) ? `SAC ${semestreLabel(l.periodo)}` : l.empleados?.categoria || l.empleados?.cargo}</div></Td>
+                  <Td className="font-medium">{l.empleados?.nombre}{esReciboSac(l) && <> <Badge color="purple">aguinaldo</Badge></>}<div className="text-xs text-slate-400">{esReciboSac(l) ? `SAC ${semestreLabel(l.periodo)}` : l.empleados?.categoria || l.empleados?.cargo}{l.dias_trabajados ? ` · ${l.dias_trabajados}/30 días` : ''}</div></Td>
                   <Td>{fmtMoney(Number(l.basico))}</Td>
                   <Td>{fmtMoney(Number(l.antiguedad))}</Td>
                   <Td>{fmtMoney(round2(Number(l.adicionales) + Number(l.adic_convenio)))}</Td>
@@ -476,6 +566,7 @@ export function Sueldos() {
                         {muevePlata && <Button size="sm" onClick={() => { setFechaPago(hoyISO()); setPagarTarget(l); }}><Receipt size={13} /> Pagar</Button>}
                         <button title="Volver a editar" onClick={() => volverAPreliquidada(l)} className="text-xs text-slate-400 underline">editar</button>
                       </>}
+                      {l.estado === 'pagada' && muevePlata && <button title="Anular el pago para corregir el recibo" onClick={() => setAnularTarget(l)} className="p-1.5 rounded text-amber-600 hover:bg-amber-50"><Undo2 size={14} /></button>}
                       {l.estado !== 'pagada' && <button onClick={() => setBorrarLiq(l)} className="p-1.5 rounded text-red-400 hover:bg-red-50"><Trash2 size={14} /></button>}
                     </div>
                   </Td>
@@ -487,14 +578,14 @@ export function Sueldos() {
       ) : tab === 'aportes' ? (
         <>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-4">
-            <Card className="p-5"><p className="text-xs text-slate-400">Aportes retenidos al personal · {periodoLabel(periodo)}</p><p className="text-xl font-bold text-slate-800">{fmtMoney(sum('aportes'))}</p><p className="text-xs text-slate-400 mt-1">Jubilación {pct('ap_jubilacion')}% · PAMI {pct('ap_ley19032')}% · O. social {pct('ap_obra_social')}% · Sindicato {pct('ap_sindicato')}% · FATERYH {pct('ap_fateryh')}%</p></Card>
+            <Card className="p-5"><p className="text-xs text-slate-400">Aportes retenidos al personal · {periodoLabel(periodo)}</p><p className="text-xl font-bold text-slate-800">{fmtMoney(sum('aportes'))}</p><p className="text-xs text-slate-400 mt-1">Jubilación {pct('ap_jubilacion')}% · PAMI {pct('ap_ley19032')}% · O. social {pct('ap_obra_social')}% · Sindicato {pct('ap_sindicato')}% · FATERYH {pct('ap_fateryh')}%{pct('ap_fmvdd') ? ` · FMVDD ${pct('ap_fmvdd')}%` : ''}{pct('ap_seguro_vida') ? ` · Seg. vida ${pct('ap_seguro_vida')}%` : ''}</p></Card>
             <Card className="p-5"><p className="text-xs text-slate-400">Contribuciones patronales</p><p className="text-xl font-bold text-slate-800">{fmtMoney(sum('contribuciones'))}</p><p className="text-xs text-slate-400 mt-1">SIPA {pct('co_sipa')}% · PAMI {pct('co_ley19032')}% · O. social {pct('co_obra_social')}% · FATERYH {pct('co_fateryh')}% · ART {pct('co_art_pct')}%{pct('co_art_fijo') ? ` + ${fmtMoney(pct('co_art_fijo'))}` : ''}{pct('co_seguro_vida') ? ` · Seg. vida ${fmtMoney(pct('co_seguro_vida'))}` : ''}</p></Card>
             <Card className="p-5"><p className="text-xs text-slate-400">Total a depositar (F.931 + sindicato)</p><p className="text-xl font-bold text-teal-600">{fmtMoney(round2(sum('aportes') + sum('contribuciones')))}</p><p className="text-xs text-slate-400 mt-1">Sobre una masa remunerativa de {fmtMoney(sum('bruto'))}</p></Card>
           </div>
           <Card>
             <h3 className="font-semibold text-slate-700 mb-3">Detalle por concepto · {periodoLabel(periodo)}</h3>
             <Table headers={['Concepto', 'Quién lo paga', '%', 'Importe']}>
-              {[['Jubilación (SIPA)', 'Empleado', 'ap_jubilacion'], ['Ley 19.032 (PAMI)', 'Empleado', 'ap_ley19032'], ['Obra social', 'Empleado', 'ap_obra_social'], ['Cuota sindical SUTERH', 'Empleado', 'ap_sindicato'], ['FATERYH', 'Empleado', 'ap_fateryh'],
+              {[['Jubilación (SIPA)', 'Empleado', 'ap_jubilacion'], ['Ley 19.032 (PAMI)', 'Empleado', 'ap_ley19032'], ['Obra social', 'Empleado', 'ap_obra_social'], ['Cuota sindical SUTERH', 'Empleado', 'ap_sindicato'], ['FATERYH Caja protección familia', 'Empleado', 'ap_fateryh'], ['FATERYH FMVDD (art. 27)', 'Empleado', 'ap_fmvdd'], ['Seguro de vida entera', 'Empleado', 'ap_seguro_vida'],
                 ['Jubilación + asignaciones + FNE', 'Consorcio', 'co_sipa'], ['Ley 19.032 (PAMI)', 'Consorcio', 'co_ley19032'], ['Obra social', 'Consorcio', 'co_obra_social'], ['FATERYH', 'Consorcio', 'co_fateryh'], ['ART', 'Consorcio', 'co_art_pct']].map(([n, q, k]) => (
                 <tr key={k} className="hover:bg-slate-50"><Td>{n}</Td><Td className="text-slate-500">{q}</Td><Td>{pct(k)}%</Td><Td className="font-medium">{fmtMoney(round2(sum('bruto') * pct(k) / 100))}</Td></tr>
               ))}
@@ -523,7 +614,7 @@ export function Sueldos() {
                     <Td>{e.vive_en_edificio ? 'Sí' : 'No'}</Td>
                     <Td><Badge color={e.activo ? 'green' : 'slate'}>{e.activo ? 'activo' : 'baja'}</Badge></Td>
                     <Td><div className="flex gap-1">
-                      <button onClick={() => { setEditingEmp(e); setEmpForm({ nombre: e.nombre, cuil: e.cuil || '', cargo: e.cargo, categoria: e.categoria || '', usar_escala: e.usar_escala, sueldo_basico: String(e.sueldo_basico), antiguedad_fecha: e.antiguedad_fecha || '', fecha_egreso: e.fecha_egreso || '', vive_en_edificio: e.vive_en_edificio, jornada: e.jornada || 'completa', email: e.email || '', obra_social: e.obra_social || '', cbu: e.cbu || '', adic_titulo: e.adic_titulo, adic_vidrios: e.adic_vidrios, adic_residuos: e.adic_residuos, adic_jardin: e.adic_jardin, activo: e.activo }); setEmpModal(true); }} className="p-1.5 rounded text-teal-600 hover:bg-teal-50"><Pencil size={14} /></button>
+                      <button onClick={() => { setEditingEmp(e); setEmpForm({ conceptos: aForm(e.conceptos), nombre: e.nombre, cuil: e.cuil || '', cargo: e.cargo, categoria: e.categoria || '', usar_escala: e.usar_escala, sueldo_basico: String(e.sueldo_basico), antiguedad_fecha: e.antiguedad_fecha || '', fecha_egreso: e.fecha_egreso || '', vive_en_edificio: e.vive_en_edificio, jornada: e.jornada || 'completa', email: e.email || '', obra_social: e.obra_social || '', cbu: e.cbu || '', adic_titulo: e.adic_titulo, adic_vidrios: e.adic_vidrios, adic_residuos: e.adic_residuos, adic_jardin: e.adic_jardin, activo: e.activo }); setEmpModal(true); }} className="p-1.5 rounded text-teal-600 hover:bg-teal-50"><Pencil size={14} /></button>
                       <button onClick={() => setDeleteEmp(e)} className="p-1.5 rounded text-red-400 hover:bg-red-50"><Trash2 size={14} /></button>
                     </div></Td>
                   </tr>
@@ -591,12 +682,16 @@ export function Sueldos() {
           <Input label="Obra social" ayuda={"Nombre de la obra social. Sale en el recibo."} value={empForm.obra_social} onChange={(v) => setEmpForm({ ...empForm, obra_social: v })} placeholder="OSPERYH" />
           <div className="col-span-2"><Input label="CBU para el pago" ayuda={"Cuenta donde se le transfiere el sueldo. Es un dato de consulta: el sistema no hace la transferencia."} value={empForm.cbu} onChange={(v) => setEmpForm({ ...empForm, cbu: v })} /></div>
           <div className="col-span-2"><Input label="Mail (recibe el recibo y lo ve desde el portal)" ayuda={"Con este mail recibe el recibo y entra al portal a ver todos sus recibos. Opcional."} type="email" value={empForm.email} onChange={(v) => setEmpForm({ ...empForm, email: v })} /></div>
+          <div className="col-span-full pt-2 border-t border-slate-100">
+            <p className="text-sm font-medium text-slate-600 mb-1.5">Conceptos fijos de todos los meses<Ayudita texto="Importes propios de este empleado que se repiten cada mes: plus de cocheras, pileta, clasificación de residuos, un descuento fijo. Salen con su nombre en cada recibo nuevo." /></p>
+            <EditorConceptos value={empForm.conceptos} onChange={(v) => setEmpForm({ ...empForm, conceptos: v })} vacio="Sin conceptos fijos. Los de un solo mes se cargan en el recibo, con el lápiz." />
+          </div>
           <div className="col-span-full grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-slate-100">
             {([['usar_escala', 'Usar básico de escala', 'Toma el básico de la escala del convenio según la categoría, y lo actualiza solo con cada escala nueva.'],
               ['adic_titulo', 'Adicional título', 'Suma cada mes el adicional por título cargado en Parámetros.'], ['adic_vidrios', 'Limpieza de vidrios', 'Suma cada mes el adicional por limpieza de vidrios cargado en Parámetros.'],
               ['adic_residuos', 'Retiro de residuos', 'Suma cada mes el adicional por retiro de residuos cargado en Parámetros.'], ['adic_jardin', 'Jardín', 'Suma cada mes el adicional por jardín cargado en Parámetros.'],
               ['vive_en_edificio', 'Vive en el edificio', 'Tildalo si tiene vivienda en el edificio. Si no la tiene, se le suma el valor vivienda cargado en Parámetros.'],
-              ['activo', 'Activo', 'Sólo los activos se liquidan al tocar "Liquidar el mes".']] as [keyof typeof empVacio, string, string][]).map(([k, l, ay]) => (
+              ['activo', 'Activo', 'Sólo los activos se liquidan al tocar "Liquidar el mes".']] as [Exclude<keyof typeof empVacio, 'conceptos'>, string, string][]).map(([k, l, ay]) => (
               <label key={k} className="flex items-center gap-2 text-sm text-slate-600"><input type="checkbox" checked={!!empForm[k]} onChange={(e) => setEmpForm({ ...empForm, [k]: e.target.checked })} className="rounded" /> <span>{l}<Ayudita texto={ay} /></span></label>
             ))}
           </div>
@@ -629,6 +724,16 @@ export function Sueldos() {
                 <label className="flex items-center gap-2 text-sm text-slate-600"><input type="checkbox" checked={nov.sac} onChange={(ev) => setNov({ ...nov, sac: ev.target.checked })} className="rounded" /> <span>Liquidar SAC<Ayudita texto="Aguinaldo. En junio y diciembre viene tildado. El importe se calcula solo; escribí un monto únicamente si tenés que corregirlo a mano." /></span></label>
                 {nov.sac && <input type="number" step="0.01" placeholder="Monto (vacío = 50% del mejor mes del semestre)" value={nov.sac_monto} onChange={(ev) => setNov({ ...nov, sac_monto: ev.target.value })} className="text-sm border border-slate-200 rounded px-2 py-1" />}
               </div>
+              <Input label="Días trabajados (de 30)" ayuda={"Sólo si el mes fue incompleto: ingresó o se fue a mitad de mes, o tuvo días sin goce de sueldo. Básico, antigüedad y adicionales de convenio se pagan en proporción. Vacío = mes completo."} type="number" value={nov.dias_trabajados} onChange={(v) => setNov({ ...nov, dias_trabajados: v })} placeholder="Mes completo" />
+              <div className="col-span-full">
+                <p className="text-sm font-medium text-slate-600 mb-1.5">Conceptos con nombre<Ayudita texto="Renglones propios de este recibo, con el nombre que quieras: plus, bono de paritaria, feriado trabajado, embargo. Elegí si es remunerativo (paga aportes y cuenta para el aguinaldo), no remunerativo o descuento." /></p>
+                <EditorConceptos value={nov.conceptos} onChange={(v) => setNov({ ...nov, conceptos: v })} vacio="Sin conceptos propios en este recibo." />
+              </div>
+              {(e.fecha_egreso || '').slice(0, 7) === novModal.periodo && <div className="col-span-full rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 flex flex-wrap items-center gap-3">
+                <span className="flex-1 min-w-[220px]">Dejó de trabajar el {fmtDate(e.fecha_egreso)}: éste es su recibo final.</span>
+                <Button size="sm" variant="secondary" onClick={armarFinal}>Armar liquidación final</Button>
+                <span className="w-full text-xs">Completa los días trabajados, el SAC proporcional y las vacaciones no gozadas del año (suponiendo que no tomó ninguna). Revisá los importes; preaviso, integración del mes e indemnización se agregan a mano como conceptos según el motivo de la baja.</span>
+              </div>}
               <div className="col-span-full"><Textarea label="Observaciones (salen en el recibo)" ayuda={"Texto libre que se imprime al pie del recibo, por ejemplo el motivo de un descuento."} value={nov.observaciones} onChange={(v) => setNov({ ...nov, observaciones: v })} rows={2} /></div>
             </div>
             <p className="text-xs text-slate-400 mt-3">Valor hora = (básico + antigüedad) / {params.cv_horas_mes || 200}. SAC: 50% de la mejor remuneración del semestre; si fue otro mes, cargá el monto a mano. Plus vacacional = (remuneración/25 − remuneración/30) × días.</p>
@@ -677,6 +782,8 @@ export function Sueldos() {
 
       <ConfirmDialog open={!!deleteEmp} title="Eliminar empleado" message={`¿Eliminar a ${deleteEmp?.nombre}? Se borran también sus liquidaciones. Si dejó de trabajar, mejor cargale la fecha de egreso.`}
         onCancel={() => setDeleteEmp(null)} onConfirm={() => { const e = deleteEmp; setDeleteEmp(null); if (e) run(async () => { await supabase.from('empleados').delete().eq('id', e.id); }); }} />
+      <ConfirmDialog open={!!anularTarget} title="Anular pago" message={`¿Anular el pago del recibo de ${anularTarget?.empleados?.nombre}? Se borran la salida de caja y el gasto que entró a la expensa, y el recibo queda sin pagar para poder corregirlo.`}
+        onCancel={() => setAnularTarget(null)} onConfirm={() => { const l = anularTarget; setAnularTarget(null); if (l) anularPago(l); }} />
       <ConfirmDialog open={!!borrarLiq} title="Eliminar liquidación" message={`¿Eliminar el recibo de ${borrarLiq?.empleados?.nombre} de ${borrarLiq ? periodoLabel(borrarLiq.periodo) : ''}?`}
         onCancel={() => setBorrarLiq(null)} onConfirm={() => { const l = borrarLiq; setBorrarLiq(null); if (l) run(async () => { await supabase.from('sueldo_liquidaciones').delete().eq('id', l.id); }); }} />
     </div>

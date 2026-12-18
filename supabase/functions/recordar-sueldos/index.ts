@@ -75,7 +75,7 @@ export function calcularPendientes(d: Datos, hoy: string): Pendiente[] {
     const vto = vencimiento931(ant, c.cuit); const dVto = diasHasta(hoy, vto);
     const masa = delAnt.reduce((a, l) => a + Number(l.bruto), 0);
     const f931 = masa * (p('ap_jubilacion') + p('ap_ley19032') + p('ap_obra_social') + p('co_sipa') + p('co_ley19032') + p('co_obra_social') + p('co_art_pct')) / 100 + p('co_art_fijo') * delAnt.length;
-    const sindicato = masa * (p('ap_sindicato') + p('ap_fateryh') + p('co_fateryh')) / 100;
+    const sindicato = masa * (p('ap_sindicato') + p('ap_fateryh') + p('ap_fmvdd') + p('ap_seguro_vida') + p('co_fateryh')) / 100;
     if ([3, 1, 0].includes(dVto) && !pagado('Pago F.931', ant)) agregar(delAnt.length
       ? `Presentar y pagar el F.931 de ${periodoLabel(ant)}: vence ${cuando(dVto)}, el ${fechaTxt(vto)}. Importe estimado ${plata(f931)}.`
       : `F.931 de ${periodoLabel(ant)}: vence ${cuando(dVto)}, el ${fechaTxt(vto)}, y no hay sueldos liquidados de ese mes en el sistema.`, dVto);

@@ -23,7 +23,7 @@ export function importesCargas(liqs: { bruto: number; tipo?: string | null }[], 
     aportesSS: de(p('ap_jubilacion') + p('ap_ley19032')), aportesOS: de(p('ap_obra_social')),
     contribSS: de(p('co_sipa') + p('co_ley19032')), contribOS: de(p('co_obra_social')),
     art: round2(de(p('co_art_pct')) + p('co_art_fijo') * liqs.filter((l) => l.tipo !== 'sac').length),
-    sindicato: de(p('ap_sindicato') + p('ap_fateryh') + p('co_fateryh')), fal: de(p('co_fal')),
+    sindicato: de(p('ap_sindicato') + p('ap_fateryh') + p('ap_fmvdd') + p('ap_seguro_vida') + p('co_fateryh')), fal: de(p('co_fal')),
   };
   return { ...c, f931: round2(c.aportesSS + c.aportesOS + c.contribSS + c.contribOS + c.art) };
 }

@@ -214,8 +214,11 @@ export type Empleado = {
   vive_en_edificio: boolean; activo: boolean; created_at: string;
   usar_escala: boolean; adic_titulo: boolean; adic_vidrios: boolean; adic_residuos: boolean; adic_jardin: boolean;
   obra_social: string | null; cbu: string | null; fecha_egreso: string | null; jornada: string; email?: string | null;
+  conceptos?: ConceptoExtra[] | null;   // conceptos que se repiten todos los meses
 };
 
+/** Concepto con nombre propio en un recibo (plus de cocheras, bono, embargo…) */
+export type ConceptoExtra = { concepto: string; tipo: 'rem' | 'norem' | 'desc'; monto: number };
 export type ReciboLinea = { concepto: string; tipo: 'rem' | 'norem' | 'desc'; monto: number; detalle?: string };
 
 export type SueldoLiquidacion = {
@@ -226,6 +229,7 @@ export type SueldoLiquidacion = {
   horas_50: number; horas_100: number; horas_extras: number; adic_convenio: number; sac: number;
   vacaciones: number; dias_vacaciones: number; descuentos: number; detalle: ReciboLinea[] | null;
   observaciones: string | null; fecha_pago: string | null; recibo_nro: number;
+  conceptos?: ConceptoExtra[] | null; dias_trabajados?: number | null;   // conceptos propios de este recibo · días trabajados si el mes fue incompleto
   tipo?: 'mensual' | 'sac';   // 'sac' = recibo sólo de aguinaldo, aparte del sueldo del mes
   empleados?: Empleado;
 };
