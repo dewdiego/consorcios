@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Circle } from 'lucide-react';
 import { supabase, type Consorcio, type Empleado, type SueldoLiquidacion } from '@/lib/supabase';
 import { Button, Input, Modal } from '@/components/ui';
-import { cuentaPredeterminada, fmtDate, fmtMoney, hoyISO, periodoLabel, periodoSiguiente, round2, type Params } from '@/lib/engine';
+import { cuentaPredeterminada, esReciboSac, fmtDate, fmtMoney, hoyISO, periodoLabel, periodoSiguiente, proporcionSac, round2, semestreDe, type Params } from '@/lib/engine';
 import { conceptoPago, importesCargas, leerF931, type F931Leido } from '@/lib/cargasSociales';
 
 /*
@@ -42,7 +42,7 @@ export function PasosSueldos({ consorcio, periodo, empleados, liqs, params, esca
   const mesSac = ['06', '12'].includes(periodo.slice(5, 7));
   const activos = empleados.filter((e) => e.activo);
   const delMes = liqs.filter((l) => l.periodo === periodo);
-  const anterior = (l: SueldoLiquidacion) => liqs.filter((x) => x.empleado_id === l.empleado_id && x.periodo < periodo).sort((a, b) => b.periodo.localeCompare(a.periodo))[0];
+  const anterior = (l: SueldoLiquidacion) => liqs.filter((x) => x.empleado_id === l.empleado_id && x.periodo < periodo && !esReciboSac(x)).sort((a, b) => b.periodo.localeCompare(a.periodo))[0];
   const sinSac = (l: SueldoLiquidacion) => round2(Number(l.bruto) - Number(l.sac));
 
   // ---- Controles ----
@@ -50,13 +50,21 @@ export function PasosSueldos({ consorcio, periodo, empleados, liqs, params, esca
     const f = [!e.cuil && 'CUIL', !e.antiguedad_fecha && 'fecha de ingreso', !e.categoria && 'categoría', !e.usar_escala && !Number(e.sueldo_basico) && 'sueldo básico'].filter(Boolean);
     return f.length ? [`${e.nombre}: falta ${f.join(', ')}`] : [];
   });
-  const sinRecibo = activos.filter((e) => !delMes.some((l) => l.empleado_id === e.id));
+  const sinRecibo = activos.filter((e) => !delMes.some((l) => l.empleado_id === e.id && !esReciboSac(l)));
   const avisos: string[] = [];
   if (escalaVieja) avisos.push('La escala del convenio cargada tiene más de 3 meses: verificá que no haya salido una nueva antes de confirmar.');
   for (const l of delMes) {
     const nombre = l.empleados?.nombre || 'Empleado';
     if (Number(l.neto) <= 0) avisos.push(`${nombre}: el neto da ${fmtMoney(Number(l.neto))}. Revisá el básico y los descuentos.`);
-    if (mesSac && !Number(l.sac)) avisos.push(`${nombre}: es mes de aguinaldo y el recibo no tiene SAC. Abrí el lápiz y tildá "Incluir SAC".`);
+    if (esReciboSac(l)) continue;   // recibo sólo de aguinaldo: los controles de abajo son del sueldo del mes
+    const aparte = delMes.find((x) => x.empleado_id === l.empleado_id && esReciboSac(x));
+    if (mesSac && aparte && !Number(l.sac) && l.empleados) {
+      // Aguinaldo pagado por adelantado: si el mes cerró más alto que lo estimado, falta una diferencia
+      const mejor = Math.max(sinSac(l), ...liqs.filter((x) => x.empleado_id === l.empleado_id && !esReciboSac(x) && x.periodo >= semestreDe(periodo)[0] && x.periodo < periodo).map(sinSac));
+      const dif = round2(mejor / 2 * proporcionSac(l.empleados.antiguedad_fecha, periodo).factor - Number(aparte.sac));
+      if (dif > 1) avisos.push(`${nombre}: el aguinaldo ya liquidado aparte (${fmtMoney(Number(aparte.sac))}) quedó ${fmtMoney(dif)} por debajo del que corresponde con la remuneración de este mes. Abrí el lápiz del recibo del mes, tildá "Liquidar SAC" y poné ${fmtMoney(dif)} como monto.`);
+    }
+    if (mesSac && !Number(l.sac) && !aparte) avisos.push(`${nombre}: es mes de aguinaldo y el recibo no tiene SAC. Abrí el lápiz y tildá "Liquidar SAC", o generalo aparte con el botón "Recibo de aguinaldo".`);
     if (!mesSac && Number(l.sac)) avisos.push(`${nombre}: el recibo tiene SAC y no es junio ni diciembre. Está bien sólo si es una liquidación final.`);
     const ant = anterior(l);
     if (ant && sinSac(ant) > 0) {

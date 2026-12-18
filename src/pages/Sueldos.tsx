@@ -9,7 +9,7 @@ import { supabase, type Administracion, type ConvenioEscala, type Empleado, type
 import { useApp } from '@/context/AppContext';
 import { Ayudita, Badge, Button, Card, EmptyState, Input, Modal, PageHeader, Select, Spinner, Table, Td, Tabs, Textarea } from '@/components/ui';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
-import { aniosAntiguedad, calcularSueldoCompleto, cargarParametros, cuentaPredeterminada, diasVacaciones, exportCSV, fmtDate, fmtMoney, hoyISO, invalidarParametros, periodoActual, periodoLabel, round2, semestreDe, type NovedadesSueldo, type Params } from '@/lib/engine';
+import { aniosAntiguedad, calcularSoloSac, calcularSueldoCompleto, conceptoRecibo, esReciboSac, semestreLabel, cargarParametros, cuentaPredeterminada, diasVacaciones, exportCSV, fmtDate, fmtMoney, hoyISO, invalidarParametros, periodoActual, periodoLabel, round2, semestreDe, type NovedadesSueldo, type Params } from '@/lib/engine';
 import { escHtml, imprimirHtml } from '@/lib/imprimir';
 import { Ayuda } from '@/components/Ayuda';
 import { AvisosNormativa, EscalaRapida, FuentesNormativa, useNormativa } from '@/components/NormativaSueldos';
@@ -103,15 +103,40 @@ export function Sueldos() {
   const mejorDe = (lista: { empleado_id: string; periodo: string; bruto: number; sac: number }[], empleadoId: string, per: string) =>
     lista.filter((l) => l.empleado_id === empleadoId && l.periodo >= semestreDe(per)[0] && l.periodo < per).reduce((m, l) => Math.max(m, round2(Number(l.bruto) - Number(l.sac))), 0);
 
+  /** Recibo de aguinaldo aparte (ya liquidado) de ese empleado en el período elegido */
+  const sacAparte = (empleadoId: string) => liqs.find((l) => l.empleado_id === empleadoId && l.periodo === periodo && esReciboSac(l));
+
+  /** Genera el aguinaldo en un recibo propio, para pagarlo antes de cerrar el mes. */
+  const liquidarSac = () => run(async () => {
+    if (!consorcio) return;
+    const activos = empleados.filter((e) => e.activo);
+    if (activos.length === 0) throw new Error('No hay empleados activos cargados.');
+    let n = 0; const dentro: string[] = [];
+    for (const e of activos) {
+      if (sacAparte(e.id)) continue;
+      const mensual = liqs.find((l) => l.empleado_id === e.id && l.periodo === periodo && !esReciboSac(l));
+      if (mensual && Number(mensual.sac) > 0) { dentro.push(e.nombre); continue; }
+      if (e.usar_escala && !basicoEscala(e)) throw new Error(`${e.nombre}: no hay básico de escala para la categoría "${e.categoria}". Cargalo en la pestaña Escala.`);
+      const mejor = Math.max(mejorDe(liqs, e.id, periodo), mensual ? round2(Number(mensual.bruto)) : 0);
+      const calc = calcularSoloSac(e, params, { periodo, mejor_semestre: mejor }, basicoEscala(e) ? Number(basicoEscala(e)) : undefined);
+      const { error } = await supabase.from('sueldo_liquidaciones').insert({ consorcio_id: consorcio.id, empleado_id: e.id, periodo, ...calc });
+      if (error) throw new Error(/tipo|duplicate|unique/i.test(error.message) ? 'Falta ejecutar en Supabase el SQL "20261218120000_recibo_aguinaldo.sql" para poder tener el aguinaldo en un recibo aparte.' : error.message);
+      n++;
+    }
+    const aviso = dentro.length ? ` ${dentro.join(', ')}: ya tiene el SAC dentro del recibo del mes. Para separarlo, abrí el lápiz de ese recibo, destildá "Liquidar SAC" y volvé a tocar este botón.` : '';
+    return n > 0 ? `Se generaron ${n} recibo(s) de aguinaldo del ${semestreLabel(periodo)}. Revisalos, confirmalos y ya se pueden imprimir y pagar. El recibo del mes va a salir sin SAC.${aviso}` : `No había aguinaldos para generar.${aviso}`;
+  });
+
   const preliquidar = () => run(async () => {
     if (!consorcio) return;
     const activos = empleados.filter((e) => e.activo);
     if (activos.length === 0) throw new Error('No hay empleados activos cargados.');
     let n = 0;
     for (const e of activos) {
-      if (liqs.some((l) => l.empleado_id === e.id && l.periodo === periodo)) continue;
+      if (liqs.some((l) => l.empleado_id === e.id && l.periodo === periodo && !esReciboSac(l))) continue;
       if (e.usar_escala && !basicoEscala(e)) throw new Error(`${e.nombre}: no hay básico de escala para la categoría "${e.categoria}". Cargalo en la pestaña Escala.`);
-      const calc = calcularSueldoCompleto(e, params, { sac: esMesSac(periodo), mejor_semestre: mejorDe(liqs, e.id, periodo), periodo }, basicoEscala(e) ? Number(basicoEscala(e)) : undefined);
+      // Si el aguinaldo ya se liquidó en un recibo aparte, el del mes va sin SAC
+      const calc = calcularSueldoCompleto(e, params, { sac: esMesSac(periodo) && !sacAparte(e.id), mejor_semestre: mejorDe(liqs, e.id, periodo), periodo }, basicoEscala(e) ? Number(basicoEscala(e)) : undefined);
       const { error } = await supabase.from('sueldo_liquidaciones').insert({ consorcio_id: consorcio.id, empleado_id: e.id, periodo, ...calc });
       if (error) throw new Error(error.message);
       n++;
@@ -125,12 +150,14 @@ export function Sueldos() {
     if (ids.length === 0) return;
     const [{ data: emps }, { data: hechas }, { data: escs }, { data: semestre }] = await Promise.all([
       supabase.from('empleados').select('*').in('consorcio_id', ids).eq('activo', true),
-      supabase.from('sueldo_liquidaciones').select('empleado_id').eq('periodo', periodo).in('consorcio_id', ids),
+      supabase.from('sueldo_liquidaciones').select('*').eq('periodo', periodo).in('consorcio_id', ids),
       supabase.from('convenio_escalas').select('*'),
       supabase.from('sueldo_liquidaciones').select('empleado_id, periodo, bruto, sac').in('consorcio_id', ids).gte('periodo', semestreDe(periodo)[0]).lt('periodo', periodo),
     ]);
     const delSemestre = (semestre as { empleado_id: string; periodo: string; bruto: number; sac: number }[]) || [];
-    const ya = new Set(((hechas as { empleado_id: string }[]) || []).map((x) => x.empleado_id));
+    const delPeriodo = (hechas as { empleado_id: string; tipo?: string }[]) || [];
+    const ya = new Set(delPeriodo.filter((x) => !esReciboSac(x)).map((x) => x.empleado_id));
+    const conSacAparte = new Set(delPeriodo.filter(esReciboSac).map((x) => x.empleado_id));
     const todas = (escs as ConvenioEscala[]) || [];
     const admDe = new Map(consorcios.map((c) => [c.id, c.administracion_id]));
     const nombreDe = new Map(consorcios.map((c) => [c.id, c.nombre]));
@@ -140,7 +167,7 @@ export function Sueldos() {
       const basico = todas.filter((x) => x.categoria === e.categoria && x.vigencia_desde <= `${periodo}-28` && (!x.administracion_id || x.administracion_id === admDe.get(e.consorcio_id)))
         .sort((a, b) => b.vigencia_desde.localeCompare(a.vigencia_desde))[0]?.basico;
       if (e.usar_escala && !basico) { sinEscala.push(`${e.nombre} (${nombreDe.get(e.consorcio_id)})`); continue; }
-      filas.push({ consorcio_id: e.consorcio_id, empleado_id: e.id, periodo, ...calcularSueldoCompleto(e, params, { sac: esMesSac(periodo), mejor_semestre: mejorDe(delSemestre, e.id, periodo), periodo }, basico ? Number(basico) : undefined) });
+      filas.push({ consorcio_id: e.consorcio_id, empleado_id: e.id, periodo, ...calcularSueldoCompleto(e, params, { sac: esMesSac(periodo) && !conSacAparte.has(e.id), mejor_semestre: mejorDe(delSemestre, e.id, periodo), periodo }, basico ? Number(basico) : undefined) });
       edificios.add(e.consorcio_id);
     }
     if (filas.length) { const { error } = await supabase.from('sueldo_liquidaciones').insert(filas); if (error) throw new Error(error.message); }
@@ -154,7 +181,7 @@ export function Sueldos() {
     horas_50: String(Number(l.horas_50) || ''), horas_100: String(Number(l.horas_100) || ''), dias_vacaciones: String(Number(l.dias_vacaciones) || ''),
     adicionales: String(Number(l.adicionales) || ''), no_remunerativo: String(round2(Number(l.no_remunerativo) - vivienda(l)) || ''), descuentos: String(Number(l.descuentos) || ''),
   });
-  const abrirPlanilla = () => setPlanilla(Object.fromEntries(liqsPeriodo.filter((l) => l.estado === 'preliquidada').map((l) => [l.id, filaDe(l)])));
+  const abrirPlanilla = () => setPlanilla(Object.fromEntries(liqsPeriodo.filter((l) => l.estado === 'preliquidada' && !esReciboSac(l)).map((l) => [l.id, filaDe(l)])));
   const guardarPlanilla = () => run(async () => {
     if (!planilla) return;
     let n = 0;
@@ -187,13 +214,23 @@ export function Sueldos() {
   const abrirNovedades = (l: SueldoLiquidacion) => {
     setNov({
       basico: String(l.basico), adicionales: String(l.adicionales), no_remunerativo: String(l.no_remunerativo - (l.detalle?.find((x) => x.concepto === 'Valor vivienda')?.monto || 0)),
-      horas_50: String(l.horas_50), horas_100: String(l.horas_100), sac: Number(l.sac) > 0, sac_monto: '', dias_vacaciones: String(l.dias_vacaciones),
+      horas_50: String(l.horas_50), horas_100: String(l.horas_100), sac: Number(l.sac) > 0, sac_monto: esReciboSac(l) ? String(l.sac) : '', dias_vacaciones: String(l.dias_vacaciones),
       descuentos: String(l.descuentos), observaciones: l.observaciones || '',
     });
     setNovModal(l);
   };
   const aplicarNovedades = () => run(async () => {
     if (!novModal?.empleados || !nov) return;
+    if (esReciboSac(novModal)) {   // recibo sólo de aguinaldo: se corrige el monto (vacío = volver a calcularlo)
+      const e = novModal.empleados, per = novModal.periodo;
+      const mensual = liqs.find((l) => l.empleado_id === e.id && l.periodo === per && !esReciboSac(l));
+      const esc = basicoEscala(e, per);
+      const calc = calcularSoloSac(e, params, { periodo: per, mejor_semestre: Math.max(mejorDe(liqs, e.id, per), mensual ? round2(Number(mensual.bruto) - Number(mensual.sac)) : 0), monto: parseFloat(nov.sac_monto) || undefined }, esc ? Number(esc) : undefined);
+      const { error } = await supabase.from('sueldo_liquidaciones').update({ ...calc, observaciones: nov.observaciones || null }).eq('id', novModal.id);
+      if (error) throw new Error(error.message);
+      setNovModal(null);
+      return 'Recibo de aguinaldo recalculado.';
+    }
     const n: NovedadesSueldo = {
       basico: parseFloat(nov.basico) || undefined, adicionales: parseFloat(nov.adicionales) || 0, no_remunerativo: parseFloat(nov.no_remunerativo) || 0,
       horas_50: parseFloat(nov.horas_50) || 0, horas_100: parseFloat(nov.horas_100) || 0,
@@ -215,14 +252,14 @@ export function Sueldos() {
     if (!consorcio || l.gasto_id) return;
     const rubroSueldos = rubros.find((r) => r.nombre.toLowerCase().includes('sueldo'));
     const { data: gasto, error } = await supabase.from('gastos').insert({
-      consorcio_id: consorcio.id, descripcion: `Sueldo ${l.empleados?.nombre} ${periodoLabel(l.periodo)} (c/cargas sociales)`,
+      consorcio_id: consorcio.id, descripcion: `${conceptoRecibo(l, l.empleados?.nombre || '', periodoLabel(l.periodo))} (c/cargas sociales)`,
       rubro_id: rubroSueldos?.id || null, categoria: 'A', monto: Number(l.costo_total), fecha: fechaPago, pagado: true, fecha_pago: fechaPago,
     }).select().single();
     if (error) throw new Error(error.message);
     await supabase.from('sueldo_liquidaciones').update({ estado: 'pagada', gasto_id: gasto.id, fecha_pago: fechaPago }).eq('id', l.id);
     await supabase.from('movimientos').insert({
       consorcio_id: consorcio.id, cuenta_id: await cuentaPredeterminada(consorcio.id), fecha: fechaPago, tipo: 'egreso',
-      concepto: `Sueldo ${l.empleados?.nombre} ${periodoLabel(l.periodo)}`, monto: Number(l.neto), origen: 'sueldo', origen_id: l.id,
+      concepto: conceptoRecibo(l, l.empleados?.nombre || '', periodoLabel(l.periodo)), monto: Number(l.neto), origen: 'sueldo', origen_id: l.id,
     });
   };
   const pagar = () => run(async () => {
@@ -275,7 +312,7 @@ export function Sueldos() {
     const lineas: ReciboLinea[] = l.detalle || [];
     const fila = (x: ReciboLinea) => `<tr><td>${escHtml(x.concepto)}${x.detalle ? ` <span class="mut chico">${escHtml(x.detalle)}</span>` : ''}</td><td class="n">${x.tipo === 'rem' ? fmtMoney(x.monto) : ''}</td><td class="n">${x.tipo === 'norem' ? fmtMoney(x.monto) : ''}</td><td class="n">${x.tipo === 'desc' ? fmtMoney(x.monto) : ''}</td></tr>`;
     return `<div class="cab"><div><h1>${escHtml(c.nombre)}</h1><div class="adm">CUIT ${escHtml(c.cuit || '—')} · ${escHtml(c.direccion || '')}<br>Administra: ${escHtml(admin?.nombre || '')}${admin?.rpa ? ` · RPA ${escHtml(admin.rpa)}` : ''}</div></div>
-      <div class="doc"><b>RECIBO DE HABERES</b>N° ${String(l.recibo_nro).padStart(6, '0')}<br>Período: ${escHtml(periodoLabel(l.periodo))}</div></div>
+      <div class="doc"><b>${esReciboSac(l) ? 'RECIBO DE AGUINALDO (SAC)' : 'RECIBO DE HABERES'}</b>N° ${String(l.recibo_nro).padStart(6, '0')}<br>Período: ${escHtml(esReciboSac(l) ? semestreLabel(l.periodo) : periodoLabel(l.periodo))}</div></div>
       <div class="grid2 caja"><div><b>${escHtml(e.nombre)}</b><br>CUIL ${escHtml(e.cuil || '—')}</div><div>Cargo: ${escHtml(e.cargo.replace('_', ' '))}${e.categoria ? ` · ${escHtml(e.categoria)}` : ''}<br>Ingreso: ${fmtDate(e.antiguedad_fecha)} (${aniosAntiguedad(e.antiguedad_fecha, `${l.periodo}-28`)} años)</div>
       <div>Obra social: ${escHtml(e.obra_social || '—')}</div><div>Jornada: ${escHtml(e.jornada)} · ${e.vive_en_edificio ? 'Con vivienda' : 'Sin vivienda'}</div></div>
       <table><thead><tr><th>Concepto</th><th class="n">Remunerativo</th><th class="n">No remunerativo</th><th class="n">Descuentos</th></tr></thead><tbody>${lineas.map(fila).join('')}
@@ -289,7 +326,7 @@ export function Sueldos() {
   const mailRecibo = (l: SueldoLiquidacion) => {
     const e = l.empleados!; const td = 'padding:5px 8px;border-bottom:1px solid #e2e8f0;font-size:13px'; const n = `${td};text-align:right;white-space:nowrap`;
     const filas = (l.detalle || []).map((x) => `<tr><td style="${td}">${escHtml(x.concepto)}</td><td style="${n}">${x.tipo === 'desc' ? '' : fmtMoney(x.monto)}</td><td style="${n}">${x.tipo === 'desc' ? fmtMoney(x.monto) : ''}</td></tr>`).join('');
-    return mailHtml(`Recibo de haberes · ${periodoLabel(l.periodo)}`, `${consorcio!.nombre} · ${e.nombre}${e.cuil ? ` · CUIL ${e.cuil}` : ''}`,
+    return mailHtml(esReciboSac(l) ? `Recibo de aguinaldo · ${semestreLabel(l.periodo)}` : `Recibo de haberes · ${periodoLabel(l.periodo)}`, `${consorcio!.nombre} · ${e.nombre}${e.cuil ? ` · CUIL ${e.cuil}` : ''}`,
       `<table style="border-collapse:collapse;width:100%"><tr><th style="${td};text-align:left">Concepto</th><th style="${n}">Haberes</th><th style="${n}">Descuentos</th></tr>${filas}
       <tr><td style="${td};font-weight:bold">Totales</td><td style="${n};font-weight:bold">${fmtMoney(round2(Number(l.bruto) + Number(l.no_remunerativo)))}</td><td style="${n};font-weight:bold">${fmtMoney(round2(Number(l.aportes) + Number(l.descuentos)))}</td></tr></table>
       <p style="font-size:16px;margin:14px 0 4px">Neto a cobrar: <b>${fmtMoney(Number(l.neto))}</b></p>${l.fecha_pago ? `<p style="color:#64748b;margin:0">Fecha de pago: ${fmtDate(l.fecha_pago)}</p>` : ''}
@@ -300,19 +337,30 @@ export function Sueldos() {
     const conMail = listos.filter((l) => (l.empleados?.email || '').includes('@'));
     if (!listos.length) return 'Primero confirmá las liquidaciones: sólo se envían recibos confirmados o pagados.';
     if (!conMail.length) return 'Ningún empleado tiene mail cargado. Agregalo en la ficha del empleado.';
-    const { error } = await supabase.from('cola_envios').insert(conMail.map((l) => ({ consorcio_id: l.consorcio_id, email: l.empleados!.email, nombre: l.empleados!.nombre, canal: 'mail', asunto: `Recibo de haberes ${periodoLabel(l.periodo)} - ${consorcio!.nombre}`, html: mailRecibo(l) })));
+    const { error } = await supabase.from('cola_envios').insert(conMail.map((l) => ({ consorcio_id: l.consorcio_id, email: l.empleados!.email, nombre: l.empleados!.nombre, canal: 'mail', asunto: `${esReciboSac(l) ? `Recibo de aguinaldo ${semestreLabel(l.periodo)}` : `Recibo de haberes ${periodoLabel(l.periodo)}`} - ${consorcio!.nombre}`, html: mailRecibo(l) })));
     if (error) throw new Error(error.message);
     return `${conMail.length} recibo(s) encolado(s)${listos.length - conMail.length ? `; ${listos.length - conMail.length} sin mail` : ''}. Salen con el próximo procesamiento de Envíos de mail.`;
   });
-  const imprimirRecibo = (l: SueldoLiquidacion) => imprimirHtml(`Recibo ${l.empleados?.nombre} ${l.periodo}`, htmlRecibo(l));
+  const imprimirRecibo = (l: SueldoLiquidacion) => imprimirHtml(`Recibo ${esReciboSac(l) ? 'aguinaldo ' : ''}${l.empleados?.nombre} ${l.periodo}`, htmlRecibo(l));
   const imprimirTodos = () => imprimirHtml(`Recibos ${periodo}`, liqsPeriodo.map((l) => `<div class="salto">${htmlRecibo(l)}</div>`).join(''));
 
   const exportarContador = () => exportCSV(`sueldos_${consorcio?.nombre}_${periodo}.csv`,
-    ['Período', 'Empleado', 'CUIL', 'Cargo', 'Categoría', 'Ingreso', 'Básico', 'Antigüedad', 'Adic. convenio', 'Adicionales', 'Hs 50%', 'Hs 100%', 'Horas extras $', 'SAC', 'Vacaciones $', 'Días vac.', 'Bruto', 'Aportes', 'No remunerativo', 'Otros desc.', 'Neto', 'Contribuciones', 'Costo total', 'Estado', 'Fecha pago'],
-    liqsPeriodo.map((l) => [l.periodo, l.empleados?.nombre, l.empleados?.cuil, l.empleados?.cargo, l.empleados?.categoria, l.empleados?.antiguedad_fecha, l.basico, l.antiguedad, l.adic_convenio, l.adicionales, l.horas_50, l.horas_100, l.horas_extras, l.sac, l.vacaciones, l.dias_vacaciones, l.bruto, l.aportes, l.no_remunerativo, l.descuentos, l.neto, l.contribuciones, l.costo_total, l.estado, l.fecha_pago]));
+    ['Período', 'Recibo', 'Empleado', 'CUIL', 'Cargo', 'Categoría', 'Ingreso', 'Básico', 'Antigüedad', 'Adic. convenio', 'Adicionales', 'Hs 50%', 'Hs 100%', 'Horas extras $', 'SAC', 'Vacaciones $', 'Días vac.', 'Bruto', 'Aportes', 'No remunerativo', 'Otros desc.', 'Neto', 'Contribuciones', 'Costo total', 'Estado', 'Fecha pago'],
+    liqsPeriodo.map((l) => [l.periodo, esReciboSac(l) ? 'Aguinaldo' : 'Mensual', l.empleados?.nombre, l.empleados?.cuil, l.empleados?.cargo, l.empleados?.categoria, l.empleados?.antiguedad_fecha, l.basico, l.antiguedad, l.adic_convenio, l.adicionales, l.horas_50, l.horas_100, l.horas_extras, l.sac, l.vacaciones, l.dias_vacaciones, l.bruto, l.aportes, l.no_remunerativo, l.descuentos, l.neto, l.contribuciones, l.costo_total, l.estado, l.fecha_pago]));
 
   if (!consorcio) return null;
-  const liqsPeriodo = liqs.filter((l) => l.periodo === periodo);
+  const liqsPeriodo = liqs.filter((l) => l.periodo === periodo).sort((a, b) => (a.empleados?.nombre || '').localeCompare(b.empleados?.nombre || '') || Number(esReciboSac(b)) - Number(esReciboSac(a)));
+  // Libro de Sueldos: una sola línea por empleado, con el aguinaldo (si se liquidó aparte y está confirmado) sumado al mes
+  const paraLibro = (() => {
+    const suma = (a: SueldoLiquidacion, b: SueldoLiquidacion, k: 'sac' | 'bruto' | 'aportes' | 'neto' | 'contribuciones' | 'costo_total') => round2(Number(a[k]) + Number(b[k]));
+    const sacs = liqsPeriodo.filter((l) => esReciboSac(l) && l.estado !== 'preliquidada');
+    const mensuales = liqsPeriodo.filter((l) => !esReciboSac(l));
+    const unidos = mensuales.map((l) => {
+      const s = l.estado !== 'preliquidada' ? sacs.find((x) => x.empleado_id === l.empleado_id) : undefined;
+      return s ? { ...l, sac: suma(l, s, 'sac'), bruto: suma(l, s, 'bruto'), aportes: suma(l, s, 'aportes'), neto: suma(l, s, 'neto'), contribuciones: suma(l, s, 'contribuciones'), costo_total: suma(l, s, 'costo_total'), detalle: [...(l.detalle || []), ...(s.detalle || [])] } : l;
+    });
+    return [...unidos, ...sacs.filter((s) => !mensuales.some((l) => l.empleado_id === s.empleado_id && l.estado !== 'preliquidada'))];
+  })();
   const sum = (k: keyof SueldoLiquidacion) => round2(liqsPeriodo.reduce((a, l) => a + Number(l[k] || 0), 0));
   const pct = (k: string) => params[k] || 0;
   const categorias = [...new Set(escalas.map((x) => x.categoria))];
@@ -333,6 +381,7 @@ export function Sueldos() {
           : <div className="flex gap-2 items-end flex-wrap">
               <div className="w-40"><Input label="Período" type="month" value={periodo} onChange={setPeriodo} /></div>
               {tab === 'liquidaciones' && <Button onClick={preliquidar} disabled={busy}><Calculator size={15} /> Liquidar el mes</Button>}
+              {tab === 'liquidaciones' && esMesSac(periodo) && <Button variant="secondary" onClick={liquidarSac} disabled={busy}><Receipt size={15} /> Recibo de aguinaldo</Button>}
               {tab === 'liquidaciones' && consorcios.length > 1 && <Button variant="secondary" onClick={liquidarTodos} disabled={busy}><Layers size={15} /> Todos los consorcios</Button>}
               {liqsPeriodo.length > 0 && <Button variant="secondary" onClick={imprimirTodos}><Printer size={15} /> Recibos</Button>}
               {liqsPeriodo.some((l) => l.estado !== 'preliquidada') && <Button variant="secondary" onClick={() => enviarRecibos(liqsPeriodo)} disabled={busy}><Send size={15} /> Enviar recibos</Button>}
@@ -402,7 +451,7 @@ export function Sueldos() {
               footer={<tr className="bg-slate-50 font-bold"><Td>Totales</Td><Td>{fmtMoney(sum('basico'))}</Td><Td>{fmtMoney(sum('antiguedad'))}</Td><Td>{fmtMoney(round2(sum('adicionales') + sum('adic_convenio')))}</Td><Td>{fmtMoney(sum('horas_extras'))}</Td><Td>{fmtMoney(sum('sac'))}</Td><Td>{fmtMoney(sum('vacaciones'))}</Td><Td>{fmtMoney(sum('bruto'))}</Td><Td className="text-red-500">-{fmtMoney(sum('aportes'))}</Td><Td>{fmtMoney(sum('no_remunerativo'))}</Td><Td>{fmtMoney(sum('neto'))}</Td><Td>{fmtMoney(sum('costo_total'))}</Td><Td colSpan={2} /></tr>}>
               {liqsPeriodo.map((l) => (
                 <tr key={l.id} className="hover:bg-slate-50">
-                  <Td className="font-medium">{l.empleados?.nombre}<div className="text-xs text-slate-400">{l.empleados?.categoria || l.empleados?.cargo}</div></Td>
+                  <Td className="font-medium">{l.empleados?.nombre}{esReciboSac(l) && <> <Badge color="purple">aguinaldo</Badge></>}<div className="text-xs text-slate-400">{esReciboSac(l) ? `SAC ${semestreLabel(l.periodo)}` : l.empleados?.categoria || l.empleados?.cargo}</div></Td>
                   <Td>{fmtMoney(Number(l.basico))}</Td>
                   <Td>{fmtMoney(Number(l.antiguedad))}</Td>
                   <Td>{fmtMoney(round2(Number(l.adicionales) + Number(l.adic_convenio)))}</Td>
@@ -527,7 +576,7 @@ export function Sueldos() {
       )}
 
       {/* ---------- Modales ---------- */}
-      {lsd && <LibroSueldos consorcio={consorcio} periodo={periodo} liqs={liqsPeriodo} onClose={() => setLsd(false)} onSaved={load} />}
+      {lsd && <LibroSueldos consorcio={consorcio} periodo={periodo} liqs={paraLibro} onClose={() => setLsd(false)} onSaved={load} />}
       <Modal open={empModal} onClose={() => setEmpModal(false)} title={editingEmp ? 'Editar empleado' : 'Nuevo empleado'} size="lg">
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
           <div className="col-span-2"><Input label="Nombre y apellido" ayuda={"Como figura en el alta de ARCA y en el recibo."} value={empForm.nombre} onChange={(v) => setEmpForm({ ...empForm, nombre: v })} required /></div>
@@ -559,6 +608,14 @@ export function Sueldos() {
         {nov && novModal?.empleados && (() => {
           const e = novModal.empleados;
           const anios = aniosAntiguedad(e.antiguedad_fecha, `${novModal.periodo}-28`);
+          if (esReciboSac(novModal)) return <>
+            <div className="grid grid-cols-1 gap-4">
+              <Input label="Importe del aguinaldo (bruto)" ayuda={"Dejalo vacío para que lo calcule: 50% de la mejor remuneración del semestre, proporcional si ingresó en el semestre. Escribí un monto sólo si tenés que corregirlo."} type="number" step="0.01" value={nov.sac_monto} onChange={(v) => setNov({ ...nov, sac_monto: v })} placeholder="Vacío = calcularlo" />
+              <Textarea label="Observaciones (salen en el recibo)" value={nov.observaciones} onChange={(v) => setNov({ ...nov, observaciones: v })} rows={2} />
+            </div>
+            <p className="text-xs text-slate-400 mt-3">Recibo sólo de aguinaldo ({semestreLabel(novModal.periodo)}). Los aportes se calculan sobre este importe. Si al cerrar el mes la remuneración resulta mayor, el sistema avisa la diferencia para sumarla en el recibo del mes.</p>
+            <div className="flex justify-end gap-2 mt-5"><Button variant="secondary" onClick={() => setNovModal(null)}>Cancelar</Button><Button onClick={aplicarNovedades} disabled={busy}>Recalcular recibo</Button></div>
+          </>;
           return <>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
               <Input label="Básico del mes" ayuda={"Básico usado en este recibo. Cambialo sólo si este mes fue distinto (por ejemplo, trabajó parte del mes)."} type="number" step="0.01" value={nov.basico} onChange={(v) => setNov({ ...nov, basico: v })} />

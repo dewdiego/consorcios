@@ -1,7 +1,7 @@
 // Cargas sociales de los sueldos: importes de control, pagos (F.931, sindicato, sueldos), detección de esos pagos
 // en el extracto del banco y lectura del F.931 de ARCA para compararlo con lo calculado.
 import { supabase, type SueldoLiquidacion } from './supabase';
-import { periodoLabel, round2, type Params } from './engine';
+import { conceptoRecibo, periodoLabel, round2, type Params } from './engine';
 
 export type ClavePago = 'f931' | 'sindicato';
 export const conceptoPago = (clave: ClavePago, periodo: string) => `${clave === 'f931' ? 'Pago F.931' : 'Pago SUTERH y FATERYH'} ${periodoLabel(periodo)}`;
@@ -12,15 +12,17 @@ export type Cargas = {
   f931: number; sindicato: number; fal: number;
 };
 /** Importes de control de un período, con los porcentajes de Parámetros. */
-export function importesCargas(liqs: { bruto: number }[], params: Params): Cargas {
+export function importesCargas(liqs: { bruto: number; tipo?: string | null }[], params: Params): Cargas {
+  // Un empleado con recibo de aguinaldo aparte tiene dos recibos en el mes: se cuenta una sola vez
+  const mensuales = liqs.filter((l) => l.tipo !== 'sac').length || liqs.length;
   const p = (k: string) => Number(params[k]) || 0;
   const masa = round2(liqs.reduce((a, l) => a + Number(l.bruto), 0));
   const de = (pct: number) => round2(masa * pct / 100);
   const c = {
-    empleados: liqs.length, masa,
+    empleados: mensuales, masa,
     aportesSS: de(p('ap_jubilacion') + p('ap_ley19032')), aportesOS: de(p('ap_obra_social')),
     contribSS: de(p('co_sipa') + p('co_ley19032')), contribOS: de(p('co_obra_social')),
-    art: round2(de(p('co_art_pct')) + p('co_art_fijo') * liqs.length),
+    art: round2(de(p('co_art_pct')) + p('co_art_fijo') * liqs.filter((l) => l.tipo !== 'sac').length),
     sindicato: de(p('ap_sindicato') + p('ap_fateryh') + p('co_fateryh')), fal: de(p('co_fal')),
   };
   return { ...c, f931: round2(c.aportesSS + c.aportesOS + c.contribSS + c.contribOS + c.art) };
@@ -41,13 +43,13 @@ export async function pagarSueldo(l: SueldoLiquidacion, o: { fecha: string; cuen
   const { data: rubros } = await supabase.from('rubros').select('id, nombre');
   const rubro = ((rubros as { id: string; nombre: string }[]) || []).find((r) => r.nombre.toLowerCase().includes('sueldo'));
   const { data: gasto, error } = await supabase.from('gastos').insert({
-    consorcio_id: l.consorcio_id, descripcion: `Sueldo ${l.empleados?.nombre} ${periodoLabel(l.periodo)} (c/cargas sociales)`,
+    consorcio_id: l.consorcio_id, descripcion: `${conceptoRecibo(l, l.empleados?.nombre || '', periodoLabel(l.periodo))} (c/cargas sociales)`,
     rubro_id: rubro?.id || null, categoria: 'A', monto: Number(l.costo_total), fecha: o.fecha, pagado: true, fecha_pago: o.fecha,
   }).select('id').single();
   if (error) throw new Error(error.message);
   await supabase.from('sueldo_liquidaciones').update({ estado: 'pagada', gasto_id: (gasto as { id: string }).id, fecha_pago: o.fecha }).eq('id', l.id);
   const { data: mov, error: eMov } = await supabase.from('movimientos').insert({
-    consorcio_id: l.consorcio_id, cuenta_id: o.cuentaId, fecha: o.fecha, tipo: 'egreso', concepto: `Sueldo ${l.empleados?.nombre} ${periodoLabel(l.periodo)}`, monto: Number(l.neto), origen: 'sueldo', origen_id: l.id,
+    consorcio_id: l.consorcio_id, cuenta_id: o.cuentaId, fecha: o.fecha, tipo: 'egreso', concepto: conceptoRecibo(l, l.empleados?.nombre || '', periodoLabel(l.periodo)), monto: Number(l.neto), origen: 'sueldo', origen_id: l.id,
     ...(o.conciliado ? { conciliado: true, fecha_conciliado: new Date().toISOString().slice(0, 10) } : {}),
   }).select('id').single();
   if (eMov) throw new Error(eMov.message);

@@ -41,7 +41,7 @@ export function vencimiento931(periodo: string, cuit: string | null) {
 
 // ------------------------------------------------------------------ Cálculo de pendientes
 type Consorcio = { id: string; nombre: string; cuit: string | null; administracion_id: string | null };
-type Liq = { consorcio_id: string; empleado_id: string; periodo: string; estado: string; bruto: number };
+type Liq = { consorcio_id: string; empleado_id: string; periodo: string; estado: string; bruto: number; tipo?: string };
 export type Datos = { consorcios: Consorcio[]; activos: { id: string; consorcio_id: string }[]; liqs: Liq[]; pagos: { consorcio_id: string; concepto: string }[]; params: Record<string, number>; paramsAdm?: Record<string, Record<string, number>> };
 export type Pendiente = { consorcio: string; consorcio_id?: string; administracion_id: string | null; texto: string; urgente: boolean };
 
@@ -62,7 +62,7 @@ export function calcularPendientes(d: Datos, hoy: string): Pendiente[] {
 
     // Liquidar el mes en curso
     const dFin = diasHasta(hoy, ultimoDia(mes));
-    const sinRecibo = activos.filter((e) => !liqs.some((l) => l.empleado_id === e.id && l.periodo === mes)).length;
+    const sinRecibo = activos.filter((e) => !liqs.some((l) => l.empleado_id === e.id && l.periodo === mes && l.tipo !== 'sac')).length;   // el recibo de aguinaldo solo no cuenta como sueldo del mes
     if ([3, 0].includes(dFin) && sinRecibo) agregar(`Liquidar los sueldos de ${periodoLabel(mes)}: ${sinRecibo === activos.length ? 'todavía no hay recibos' : `falta el recibo de ${sinRecibo} empleado(s)`}. El mes termina ${cuando(dFin)}.`, dFin);
 
     // Pagar los sueldos del mes anterior (4º día hábil)
@@ -108,7 +108,8 @@ Deno.serve(async (req) => {
   const [c, e, l, m, pa, us, pad, ucs] = await Promise.all([
     sb.from('consorcios').select('id, nombre, cuit, administracion_id'),
     sb.from('empleados').select('id, consorcio_id').eq('activo', true),
-    sb.from('sueldo_liquidaciones').select('consorcio_id, empleado_id, periodo, estado, bruto').in('periodo', [mes, ant]),
+    // '*' para traer también "tipo" (recibo mensual o de aguinaldo) si la base ya tiene esa columna
+    sb.from('sueldo_liquidaciones').select('*').in('periodo', [mes, ant]),
     sb.from('movimientos').select('consorcio_id, concepto').eq('origen', 'sueldo').is('origen_id', null).like('concepto', `%${periodoLabel(ant)}`),
     sb.from('parametros').select('clave, valor'),
     sb.from('usuarios').select('id, email, administracion_id').in('rol', ['admin', 'contador']).eq('activo', true),

@@ -434,6 +434,36 @@ export function calcularSueldoCompleto(e: Empleado, p: Params, n: NovedadesSueld
   };
 }
 
+/** ¿Es un recibo sólo de aguinaldo (aparte del sueldo del mes)? */
+export const esReciboSac = (l: { tipo?: string | null }) => l.tipo === 'sac';
+/** "2° semestre 2026" */
+export const semestreLabel = (periodo: string) => `${Number(periodo.slice(5, 7)) <= 6 ? '1°' : '2°'} semestre ${periodo.slice(0, 4)}`;
+/** Cómo se nombra un recibo: "Sueldo … Diciembre 2026" o "Aguinaldo … 2° semestre 2026" */
+export const conceptoRecibo = (l: { tipo?: string | null; periodo: string }, nombre: string, periodoTxt: string) =>
+  esReciboSac(l) ? `Aguinaldo ${nombre} ${semestreLabel(l.periodo)}` : `Sueldo ${nombre} ${periodoTxt}`;
+
+/**
+ * Recibo sólo de aguinaldo, para pagarlo aparte (y antes) del sueldo del mes.
+ * El SAC sale del mismo cálculo que el recibo mensual: 50% de la mejor remuneración del semestre, contando la del mes
+ * en curso tal como está cargado el empleado. Lleva aportes y contribuciones porcentuales; las cuotas fijas (ART fija,
+ * seguro de vida) van sólo en el recibo del mes para no duplicarlas.
+ */
+export function calcularSoloSac(e: Empleado, p: Params, n: { periodo: string; mejor_semestre?: number; monto?: number }, basicoEscala?: number) {
+  const ref = calcularSueldoCompleto(e, p, { sac: n.monto && n.monto > 0 ? n.monto : true, mejor_semestre: n.mejor_semestre, periodo: n.periodo }, basicoEscala);
+  const sac = ref.sac;
+  const lineas: ReciboLinea[] = [ref.detalle.find((x) => x.concepto === 'SAC (aguinaldo)') || { concepto: 'SAC (aguinaldo)', tipo: 'rem', monto: sac }];
+  const apClaves: [string, string][] = [['ap_jubilacion', 'Jubilación'], ['ap_ley19032', 'Ley 19.032'], ['ap_obra_social', 'Obra social'], ['ap_sindicato', 'Cuota sindical'], ['ap_fateryh', 'FATERYH']];
+  let aportes = 0;
+  for (const [k, nombre] of apClaves) { const m = round2(sac * P(p, k) / 100); if (m) { aportes = round2(aportes + m); lineas.push({ concepto: nombre, tipo: 'desc', monto: m, detalle: `${P(p, k)}%` }); } }
+  const coPct = ['co_sipa', 'co_ley19032', 'co_obra_social', 'co_fateryh', 'co_art_pct'].reduce((a, k) => a + P(p, k), 0);
+  const contribuciones = round2(sac * coPct / 100);
+  return {
+    tipo: 'sac' as const, basico: 0, antiguedad: 0, adicionales: 0, adic_convenio: 0, horas_50: 0, horas_100: 0, horas_extras: 0,
+    sac, vacaciones: 0, dias_vacaciones: 0, no_remunerativo: 0, descuentos: 0, bruto: sac, aportes, neto: round2(sac - aportes), contribuciones, costo_total: round2(sac + contribuciones),
+    detalle: lineas,
+  };
+}
+
 /** Compatibilidad: cálculo simple con porcentajes fijos (se usa si no hay parámetros cargados). */
 export function calcularSueldo(e: Empleado, adicionales = 0, noRemunerativo = 0) {
   const basico = Number(e.sueldo_basico) || 0;

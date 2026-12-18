@@ -29,6 +29,7 @@ const TEMAS: Tema[] = [
     'Entrá a Sueldos con el consorcio elegido. La guía "paso a paso" de arriba te lleva en orden y marca lo que falta.',
     'Revisá los empleados (categoría, fecha de ingreso, antigüedad) y que la escala del convenio sea la vigente.',
     'Generá la liquidación del mes, revisá cada recibo y confirmala. En junio y diciembre calcula el aguinaldo.',
+    'Si el aguinaldo se paga antes de cerrar el mes, usá "Recibo de aguinaldo": lo genera en un recibo aparte y el del mes sale sin SAC.',
     'Presentá el F.931 en ARCA con los importes que muestra la guía. Podés subir el PDF del F.931 para comparar los números.',
     'La administración registra el pago de los sueldos, del VEP y del sindicato, y quedan cargados como gastos del mes.',
   ] },

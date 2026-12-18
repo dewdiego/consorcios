@@ -226,6 +226,7 @@ export type SueldoLiquidacion = {
   horas_50: number; horas_100: number; horas_extras: number; adic_convenio: number; sac: number;
   vacaciones: number; dias_vacaciones: number; descuentos: number; detalle: ReciboLinea[] | null;
   observaciones: string | null; fecha_pago: string | null; recibo_nro: number;
+  tipo?: 'mensual' | 'sac';   // 'sac' = recibo sólo de aguinaldo, aparte del sueldo del mes
   empleados?: Empleado;
 };
 
