@@ -364,6 +364,7 @@ export type NovedadesSueldo = {
   periodo?: string;         // YYYY-MM (para la antigüedad al cierre)
   conceptos?: ConceptoExtra[];   // conceptos con nombre propio; si no viene, los fijos del empleado
   dias_trabajados?: number;      // mes incompleto: 1 a 29 días sobre 30 (alta, baja, licencia sin goce)
+  bonif_anual?: number | boolean; // bonificación anual de encargados (Res. 1934/2015): true = % del básico, o un importe
 };
 
 /**
@@ -423,7 +424,11 @@ export function calcularSueldoCompleto(e: Empleado, p: Params, n: NovedadesSueld
   const propSac = proporcionSac(e.antiguedad_fecha, n.periodo);
   const sac = typeof n.sac === 'number' ? round2(n.sac) : n.sac ? round2(mejorRem / 2 * propSac.factor) : 0;
   if (sac) lineas.push({ concepto: 'SAC (aguinaldo)', tipo: 'rem', monto: sac, detalle: typeof n.sac === 'number' ? undefined : `50% de la mejor remuneración del semestre (${fmtMoney(mejorRem)})${propSac.texto}` });
-  const bruto = round2(baseMensual + vacaciones + sac);
+  // Bonificación anual de encargados (Res. S.T. 1934/2015): % del básico, se paga con el aguinaldo. No forma parte de la base del SAC.
+  const pctBonif = P(p, 'cv_bonif_anual_pct', 20);
+  const bonif = typeof n.bonif_anual === 'number' ? round2(n.bonif_anual) : n.bonif_anual ? round2(basicoMes * pctBonif / 100) : 0;
+  if (bonif > 0) lineas.push({ concepto: `${BONIF_ANUAL} (Res. 1934/2015)`, tipo: 'rem', monto: bonif, detalle: typeof n.bonif_anual === 'number' ? undefined : `${pctBonif}% del básico (${fmtMoney(basicoMes)})` });
+  const bruto = round2(baseMensual + vacaciones + sac + Math.max(bonif, 0));
 
   const apClaves: [string, string][] = [['ap_jubilacion', 'Jubilación'], ['ap_ley19032', 'Ley 19.032'], ['ap_obra_social', 'Obra social'], ['ap_sindicato', 'Cuota sindical'], ['ap_fateryh', 'FATERYH Caja protección familia'], ['ap_fmvdd', 'FATERYH FMVDD (art. 27)'], ['ap_seguro_vida', 'Seguro de vida entera']];
   let aportes = 0;
@@ -447,6 +452,32 @@ export function calcularSueldoCompleto(e: Empleado, p: Params, n: NovedadesSueld
     // Sólo se guardan cuando se usan, así el resto sigue funcionando igual
     ...(conceptos.length ? { conceptos } : {}), ...(parcial ? { dias_trabajados: dias } : {}),
   };
+}
+
+const BONIF_ANUAL = 'Bonificación anual';
+/** Importe de la bonificación anual que tiene un recibo (0 si no tiene) */
+export const bonifDe = (l: { detalle?: ReciboLinea[] | null; conceptos?: ConceptoExtra[] | null }) => {
+  const propios = limpiarConceptos(l.conceptos).map((c) => c.concepto);
+  return Number((l.detalle || []).find((x) => x.tipo === 'rem' && x.concepto === `${BONIF_ANUAL} (Res. 1934/2015)` && !propios.includes(x.concepto))?.monto || 0);
+};
+
+/**
+ * Contribuciones del empleador desagregadas, como las pide el recibo de la Ley 27.802 (art. 140 LCT, Decreto 407/2026):
+ * concepto, base, alícuota e importe. Se arman con los porcentajes de Parámetros; si no suman lo guardado en el recibo
+ * (porque los porcentajes cambiaron después de liquidar), la diferencia sale como un renglón aparte.
+ */
+export type ContribLinea = { concepto: string; base: number | null; alicuota: number | null; monto: number; rubro: 'ss' | 'pami' | 'os' | 'art' | 'sindical' | 'otros' };
+export function contribucionesDe(l: { bruto: number; contribuciones: number; tipo?: string | null }, p: Params): ContribLinea[] {
+  const base = Number(l.bruto);
+  const pct: [string, string, ContribLinea['rubro']][] = [['co_sipa', 'Jubilación, asignaciones familiares y Fondo Nacional de Empleo', 'ss'], ['co_ley19032', 'INSSJP - Ley 19.032', 'pami'], ['co_obra_social', 'Obra social', 'os'], ['co_fateryh', 'FATERYH (convenio colectivo)', 'sindical'], ['co_art_pct', 'ART', 'art']];
+  const filas: ContribLinea[] = pct.filter(([k]) => P(p, k)).map(([k, concepto, rubro]) => ({ concepto, base, alicuota: P(p, k), monto: round2(base * P(p, k) / 100), rubro }));
+  if (l.tipo !== 'sac') {
+    if (P(p, 'co_art_fijo')) filas.push({ concepto: 'ART - cuota fija', base: null, alicuota: null, monto: round2(P(p, 'co_art_fijo')), rubro: 'art' });
+    if (P(p, 'co_seguro_vida')) filas.push({ concepto: 'Seguro de vida obligatorio', base: null, alicuota: null, monto: round2(P(p, 'co_seguro_vida')), rubro: 'art' });
+  }
+  const dif = round2(Number(l.contribuciones) - filas.reduce((a, f) => a + f.monto, 0));
+  if (Math.abs(dif) >= 0.01) filas.push({ concepto: 'Otros conceptos a cargo del empleador', base: null, alicuota: null, monto: dif, rubro: 'otros' });
+  return filas;
 }
 
 /** Deja sólo los conceptos válidos (con nombre e importe) y con el importe redondeado. */
@@ -489,19 +520,29 @@ export const conceptoRecibo = (l: { tipo?: string | null; periodo: string }, nom
  * en curso tal como está cargado el empleado. Lleva aportes y contribuciones porcentuales; las cuotas fijas (ART fija,
  * seguro de vida) van sólo en el recibo del mes para no duplicarlas.
  */
-export function calcularSoloSac(e: Empleado, p: Params, n: { periodo: string; mejor_semestre?: number; monto?: number }, basicoEscala?: number) {
-  const ref = calcularSueldoCompleto(e, p, { sac: n.monto && n.monto > 0 ? n.monto : true, mejor_semestre: n.mejor_semestre, periodo: n.periodo }, basicoEscala);
-  const sac = ref.sac;
-  const lineas: ReciboLinea[] = [ref.detalle.find((x) => x.concepto === 'SAC (aguinaldo)') || { concepto: 'SAC (aguinaldo)', tipo: 'rem', monto: sac }];
+export function calcularSoloSac(e: Empleado, p: Params, n: { periodo: string; mejor_semestre?: number; monto?: number; bonif_anual?: number | boolean; conceptos?: ConceptoExtra[] }, basicoEscala?: number) {
+  const ref = calcularSueldoCompleto(e, p, { sac: n.monto && n.monto > 0 ? n.monto : true, mejor_semestre: n.mejor_semestre, periodo: n.periodo, bonif_anual: n.bonif_anual }, basicoEscala);
+  const lineas: ReciboLinea[] = [ref.detalle.find((x) => x.concepto === 'SAC (aguinaldo)') || { concepto: 'SAC (aguinaldo)', tipo: 'rem', monto: ref.sac }];
+  // Bonificación anual y conceptos propios de este recibo (los fijos del empleado van en el recibo del mes)
+  const lineaBonif = ref.detalle.find((x) => x.concepto === `${BONIF_ANUAL} (Res. 1934/2015)`); if (lineaBonif) lineas.push(lineaBonif);
+  const conceptos = limpiarConceptos(n.conceptos);
+  const extra = (t: ConceptoExtra['tipo']) => round2(conceptos.filter((c) => c.tipo === t).reduce((a, c) => a + c.monto, 0));
+  for (const c of conceptos) if (c.tipo === 'rem') lineas.push({ concepto: c.concepto, tipo: 'rem', monto: c.monto });
+  const adicionales = round2((lineaBonif?.monto || 0) + extra('rem'));
+  const sac = round2(ref.sac + adicionales);   // todo lo remunerativo de este recibo: base de aportes y contribuciones
   const apClaves: [string, string][] = [['ap_jubilacion', 'Jubilación'], ['ap_ley19032', 'Ley 19.032'], ['ap_obra_social', 'Obra social'], ['ap_sindicato', 'Cuota sindical'], ['ap_fateryh', 'FATERYH Caja protección familia'], ['ap_fmvdd', 'FATERYH FMVDD (art. 27)'], ['ap_seguro_vida', 'Seguro de vida entera']];
   let aportes = 0;
   for (const [k, nombre] of apClaves) { const m = round2(sac * P(p, k) / 100); if (m) { aportes = round2(aportes + m); lineas.push({ concepto: nombre, tipo: 'desc', monto: m, detalle: `${P(p, k)}%` }); } }
   const coPct = ['co_sipa', 'co_ley19032', 'co_obra_social', 'co_fateryh', 'co_art_pct'].reduce((a, k) => a + P(p, k), 0);
   const contribuciones = round2(sac * coPct / 100);
+  for (const c of conceptos) if (c.tipo === 'norem') lineas.push({ concepto: c.concepto, tipo: 'norem', monto: c.monto });
+  for (const c of conceptos) if (c.tipo === 'desc') lineas.push({ concepto: c.concepto, tipo: 'desc', monto: c.monto });
+  const noRem = extra('norem'), descuentos = extra('desc');
   return {
-    tipo: 'sac' as const, basico: 0, antiguedad: 0, adicionales: 0, adic_convenio: 0, horas_50: 0, horas_100: 0, horas_extras: 0,
-    sac, vacaciones: 0, dias_vacaciones: 0, no_remunerativo: 0, descuentos: 0, bruto: sac, aportes, neto: round2(sac - aportes), contribuciones, costo_total: round2(sac + contribuciones),
+    tipo: 'sac' as const, basico: 0, antiguedad: 0, adicionales, adic_convenio: 0, horas_50: 0, horas_100: 0, horas_extras: 0,
+    sac: ref.sac, vacaciones: 0, dias_vacaciones: 0, no_remunerativo: noRem, descuentos, bruto: sac, aportes, neto: round2(sac - aportes + noRem - descuentos), contribuciones, costo_total: round2(sac + noRem + contribuciones),
     detalle: lineas,
+    ...(conceptos.length ? { conceptos } : {}),
   };
 }
 

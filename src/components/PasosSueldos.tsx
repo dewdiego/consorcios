@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Circle } from 'lucide-react';
 import { supabase, type Consorcio, type Empleado, type SueldoLiquidacion } from '@/lib/supabase';
 import { Button, Input, Modal } from '@/components/ui';
-import { cuentaPredeterminada, esReciboSac, fmtDate, fmtMoney, hoyISO, periodoLabel, periodoSiguiente, proporcionSac, round2, semestreDe, type Params } from '@/lib/engine';
+import { bonifDe, cuentaPredeterminada, esReciboSac, fmtDate, fmtMoney, hoyISO, periodoLabel, periodoSiguiente, proporcionSac, round2, semestreDe, type Params } from '@/lib/engine';
 import { conceptoPago, importesCargas, leerF931, type F931Leido } from '@/lib/cargasSociales';
 
 /*
@@ -43,7 +43,7 @@ export function PasosSueldos({ consorcio, periodo, empleados, liqs, params, esca
   const activos = empleados.filter((e) => e.activo);
   const delMes = liqs.filter((l) => l.periodo === periodo);
   const anterior = (l: SueldoLiquidacion) => liqs.filter((x) => x.empleado_id === l.empleado_id && x.periodo < periodo && !esReciboSac(x)).sort((a, b) => b.periodo.localeCompare(a.periodo))[0];
-  const sinSac = (l: SueldoLiquidacion) => round2(Number(l.bruto) - Number(l.sac));
+  const sinSac = (l: SueldoLiquidacion) => round2(Number(l.bruto) - Number(l.sac) - bonifDe(l));   // remuneración del mes, sin aguinaldo ni bonificación anual
 
   // ---- Controles ----
   const faltanDatos = activos.flatMap((e) => {
